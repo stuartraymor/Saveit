@@ -79,7 +79,7 @@ async 'Human: toolbar, zoom keys, captions, narrow window'(){const it=fresh('hum
 async 'Audio: capture bar, two mics, record, mix, library'(){const q=s=>document.querySelector(s),vis=s=>{const e=q(s);return !!e&&e.offsetParent!==null};
   q('#mAud').click();await sleep(700);
   check('Audio mode: button says Record audio',q('#capLbl').textContent==='Record audio');
-  check('Audio mode: only audio settings shown',vis('.top .amic[data-n="1"]')&&vis('.top .asys')&&vis('#delay')&&!vis('#area')&&!vis('#curWrap')&&!vis('#clipWrap')&&!vis('#fxWrap'));
+  check('Audio mode: only audio settings shown',vis('.top .amic[data-n="1"]')&&vis('.top .asys')&&vis('#delay')&&!vis('#area')&&!vis('#curWrap')&&!vis('#clipWrap')&&!vis('#sysWrap')&&!vis('#camWrap'));
   check('Audio mode: logo only, no Saveit text',!/Saveit/.test(q('.top .brand').textContent));
   if(!vis('.top .amic[data-n="2"]')){q('.top .aadd').click();await sleep(900)}
   const s1=q('.top .amic[data-n="1"] select'),s2=q('.top .amic[data-n="2"] select');
@@ -96,7 +96,7 @@ async 'Audio: capture bar, two mics, record, mix, library'(){const q=s=>document
   it.tracks[1].mute=false;it.tracks[1].solo=true;r=await hz();check('Save WAV with Mic 2 solo has only Mic 2 (660 Hz)',Math.abs(r.hz-660)<15,r.hz+' Hz');it.tracks[1].solo=false;
   check('Saved WAV length matches the recording',Math.abs(r.dur-it.dur)<0.1,r.dur.toFixed(2)+' vs '+it.dur.toFixed(2));
   T().openLibrary();await sleep(300);const chip=[...document.querySelectorAll('#libChips button')].find(b=>b.dataset.f==='audio');check('Library has an Audio filter',!!chip&&/Audio · \d+/.test(chip.textContent),chip&&chip.textContent);closeModal();
-  q('#mImg').click();await sleep(300);check('Back to Image: mic bars switch off',window.__openMics===0,'open mics '+window.__openMics);check('Back to Image: Capture button and image settings return',q('#capLbl').textContent==='Capture'&&vis('#area')&&vis('#fxWrap'))},
+  q('#mImg').click();await sleep(300);check('Back to Image: mic bars switch off',window.__openMics===0,'open mics '+window.__openMics);check('Back to Image: Capture button and image settings return',q('#capLbl').textContent==='Capture'&&vis('#area')&&vis('#curWrap')&&!q('#cursorOn').disabled&&vis('#clipWrap')&&vis('#delay')&&!vis('.top .asys'))},
 async 'Audio editing: select, delete, split, trim, fades, undo, zoom'(){const q=s=>document.querySelector(s);
   const it=T().addAudio([{name:'Tones',blob:await QA.toneWav(),vol:1,mute:false,solo:false}],'QA three tones');await until(()=>document.querySelectorAll('.alane').length===1,6000);await sleep(250);
   q('[data-a="range"]').click();const cv=q('.atrack94'),r=cv.getBoundingClientRect(),X=t=>r.left+r.width*t/3,save=async()=>{__saved.length=0;await T().save('wav');await until(()=>__saved.length,8000);return QA.savedWav()};

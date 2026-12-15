@@ -20,4 +20,8 @@ for(const f of ['window-capture.js','saveit-window-bounds.exe'])fs.existsSync(pa
 // 10.3.10: scrolling capture reads the screen through the GDI helper; it and its source must ship together
 for(const f of ['live-stitch.js','saveit-region-grab.exe','manual.html'])fs.existsSync(path.join(APP,f))?ok('scrolling capture asset: '+f):bad('missing scrolling capture asset: '+f);fs.existsSync(path.join(__dirname,'../native/saveit-region-grab.cs'))?ok('scrolling capture helper source'):bad('missing native/saveit-region-grab.cs');
 try{console.log(cp.execFileSync(process.execPath,[path.join(__dirname,'window-capture-unit.cjs')]).toString().trim());ok('window capture regressions')}catch(e){bad('window capture regressions\n'+(e.stdout||'')+(e.stderr||''))}
+for(const file of ['export-file-unit.cjs','export-audit-unit.cjs','updater-unit.cjs']){
+  try{cp.execFileSync(process.execPath,[path.join(__dirname,file)],{stdio:'inherit'});ok(file)}
+  catch(e){bad(file+': '+e.message)}
+}
 console.log(fail?`\n${fail} FAILED`:'\nALL NODE TESTS PASSED');process.exit(fail?1:0);

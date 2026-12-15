@@ -12,8 +12,8 @@ const browser=await chromium.launch({headless:true,executablePath:process.env.SA
 const page=await browser.newPage({viewport:{width:1440,height:1000}}),results=[],errors=[];page.on('pageerror',e=>errors.push(e.stack));page.setDefaultTimeout(15000);
 const ev=(fn,arg)=>page.evaluate(fn,arg),near=(a,b,t=.02,m='')=>assert.ok(Math.abs(a-b)<=t,m+' '+a+' vs '+b);
 // ONLY=<regex> runs just the matching checks
-const test=async(name,fn,o={})=>{if(process.env.ONLY&&!new RegExp(process.env.ONLY).test(name))return;const tag=o.todo?'['+o.todo+'] ':'';try{const detail=await Promise.race([fn(),new Promise((_,j)=>setTimeout(()=>j(Error('timed out after 120 s')),120000))]);results.push({name,todo:o.todo||null,pass:true,detail});console.log(o.todo?'TODO-PASS':'PASS',tag+name,detail?JSON.stringify(detail):'')}
-  catch(e){results.push({name,todo:o.todo||null,pass:false,error:e.stack});console.log(o.todo?'TODO-FAIL':'FAIL',tag+name,'-',e.message.split('\n')[0]);await page.screenshot({path:path.join(out,(o.todo?'todo-':'failure-')+results.length+'.png')})}};
+const test=async(name,fn,o={})=>{if(process.env.ONLY&&!new RegExp(process.env.ONLY).test(name))return;const tag=o.todo?'['+o.todo+'] ':'';let timeout;try{const detail=await Promise.race([fn(),new Promise((_,j)=>{timeout=setTimeout(()=>j(Error('timed out after 120 s')),120000)})]);results.push({name,todo:o.todo||null,pass:true,detail});console.log(o.todo?'TODO-PASS':'PASS',tag+name,detail?JSON.stringify(detail):'')}
+  catch(e){results.push({name,todo:o.todo||null,pass:false,error:e.stack});console.log(o.todo?'TODO-FAIL':'FAIL',tag+name,'-',e.message.split('\n')[0]);await page.screenshot({path:path.join(out,(o.todo?'todo-':'failure-')+results.length+'.png')})}finally{clearTimeout(timeout)}};
 try{
 await page.goto(process.argv[2]||'http://127.0.0.1:8944');await page.waitForFunction(()=>window.__T?.addVideo&&window.QA);
 // one recorded test clip, reused by every test (recording takes real time)

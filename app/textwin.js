@@ -139,10 +139,10 @@ module.exports = function textWindow({ ipcMain, BrowserWindow, Menu, clipboard, 
       try { out = await tw.webContents.printToPDF({ pageSize: size, landscape: p.orientation === 'landscape', printBackground: true, margins: { top: m, bottom: m, left: m, right: m },
         ...(any ? { displayHeaderFooter: true, headerTemplate: bar(he(hf.header), '', hf.num === 'tr' ? numHtml : ''), footerTemplate: bar(he(hf.footer), hf.num === 'bc' ? numHtml : '', hf.num === 'br' ? numHtml : '') } : {}) }); }
       finally { try { tw.setBackgroundColor('#16181a'); } catch (_) {} }
-    } else if (ext === 'docx') { if (!(data instanceof Uint8Array)) throw Error('Nothing to save.'); out = Buffer.from(data); }
+    } else if (ext === 'docx') { if (!(data instanceof Uint8Array)) throw Error('Nothing to save.'); out = data; }
     else if (ext === 'txt' || ext === 'md') out = '﻿' + str(data, 4e6).replace(/\r?\n/g, '\r\n');
     else out = str(data, 8e7);
-    await fs.promises.writeFile(r.filePath, out, typeof out === 'string' ? 'utf8' : undefined);
+    await require('./export-file').exportFile(r.filePath, out);
     return r.filePath;
   });
   ipcMain.on('te-print', (e, hf) => { if (!fromTw(e)) return; const o = { silent: false, printBackground: false }, h = str(hf && hf.header, 300), f = str(hf && hf.footer, 300); if (h) o.header = h; if (f) o.footer = f; tw.webContents.print(o); });

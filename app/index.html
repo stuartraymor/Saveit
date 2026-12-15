@@ -356,16 +356,37 @@ async function dbPut(rec){if(deletedItemIds.has(rec.id))return;const it=S.items.
 async function dbDel(id){deletedItemIds.add(id);try{const db=await idb();await new Promise((resolve,reject)=>{const t=db.transaction(['items','catalog'],'readwrite');for(const s of ['items','catalog'])t.objectStore(s).delete(id);t.oncomplete=resolve;t.onerror=()=>reject(t.error)})}catch(e){storageError(e)}}
 async function dbAll(){const db=await idb();return new Promise((resolve,reject)=>{const r=db.transaction('items').objectStore('items').getAll();r.onsuccess=()=>resolve(r.result||[]);r.onerror=()=>reject(r.error)})}
 const saveTimers={},dirtyItems33=new Set();
+// Keep at most the latest PNG per live step. Pixel tools replace the canvas for
+// undo, except an active erase stroke, which also invalidates the entry below.
+const stepPngs = new WeakMap();
+function encodePng(canvas){
+  return new Promise((resolve,reject)=>canvas.toBlob(b=>b?.size?resolve(b):reject(Error('Image encoding failed')),'image/png'));
+}
+async function stepPng(step){
+  const base=step.base, cached=stepPngs.get(step);
+  if(cached?.base===base)return cached.png;
+  const entry={base,png:encodePng(base)};
+  stepPngs.set(step,entry);
+  try{return await entry.png}
+  catch(e){if(stepPngs.get(step)===entry)stepPngs.delete(step);throw e}
+}
 async function recordItem(it){if(it._lazy){const rec=await dbRead(it.id);if(!rec)throw Error('Capture data is missing');return Object.assign(rec,{name:it.name,title:it.title||rec.title,folder:it.folder||'',tags:it.tags||[],pinned:!!it.pinned,hiddenRecent:!!it.hiddenRecent,savedPath:it.savedPath||rec.savedPath||null})}
- if(it.kind==='guide'){const steps=[];for(const st of it.steps)steps.push({id:st.id,title:st.title||'',text:st.text||'',png:await new Promise(r=>st.base.toBlob(r,'image/png')),shapes:clone(st.shapes),fx:clone(st.fx)});return{id:it.id,kind:'guide',name:it.name,title:it.title,numColor:it.numColor,created:it.created,folder:it.folder||'',steps,pageShapes:clone(it.pageShapes||[]),savedPath:it.savedPath||null}}
+ if(it.kind==='guide'){const steps=[];for(const st of it.steps)steps.push({id:st.id,title:st.title||'',text:st.text||'',png:await stepPng(st),shapes:clone(st.shapes),fx:clone(st.fx)});return{id:it.id,kind:'guide',name:it.name,title:it.title,numColor:it.numColor,created:it.created,folder:it.folder||'',steps,pageShapes:clone(it.pageShapes||[]),savedPath:it.savedPath||null}}
  if(it.kind==='audio')return{id:it.id,kind:'audio',name:it.name,created:it.created,folder:it.folder||'',blob:(it.tracks[0]||{}).blob||null,tracks:it.tracks.map(t=>({name:t.name||'',blob:t.blob,regions:t.regions?clone(t.regions):undefined,vol:t.vol==null?1:t.vol,mute:!!t.mute,solo:!!t.solo})),dur:it.dur||0,edit:it.edit?clone(it.edit):null,audioProject:it.audioProject?clone(it.audioProject):null,audioLegacy:it.audioLegacy?clone(it.audioLegacy):null,thumb:it.thumb||null,savedPath:it.savedPath||null};
  if(it.kind==='text')return{id:it.id,kind:'text',name:it.name,created:it.created,folder:it.folder||'',text:it.text||'',html:it.html||'',src:it.src||null,thumb:it.thumb||null,savedPath:null}; // 10.4.2: text saved from the Grab Text window
  if(it.kind==='video')return{id:it.id,kind:'video',name:it.name,created:it.created,folder:it.folder||'',blob:it.blob,mp4:it.mp4||null,webm:it.webm||null,thumb:it.thumb,edit:it.edit?clone(it.edit):null,editBlobs:it._edBlobs||null,savedPath:it.savedPath||null};
- const png=await new Promise((resolve,reject)=>it.base.toBlob(b=>b?resolve(b):reject(Error('Image encoding failed')),'image/png'));return{id:it.id,kind:'image',name:it.name,created:it.created,folder:it.folder||'',png,shapes:clone(it.shapes),fx:clone(it.fx),savedPath:it.savedPath||null,blank:!!it.base._blank}
+ const png=await encodePng(it.base);return{id:it.id,kind:'image',name:it.name,created:it.created,folder:it.folder||'',png,shapes:clone(it.shapes),fx:clone(it.fx),savedPath:it.savedPath||null,blank:!!it.base._blank}
 }
-function persist(it){if(it.guide)return persist(it.guide);dirtyItems33.add(it.id);it._saveRevision=(it._saveRevision||0)+1;clearTimeout(saveTimers[it.id]);saveTimers[it.id]=setTimeout(()=>{delete saveTimers[it.id];persistNow(it).catch(storageError)},350)}
-async function persistNow(it){if(deletedItemIds.has(it.id)){dirtyItems33.delete(it.id);return}const revision=it._saveRevision||0;clearTimeout(saveTimers[it.id]);delete saveTimers[it.id];const job=(async()=>{const rec=await recordItem(it);await dbPut(rec)})();pendingWrites.add(job);try{await job;if(revision===(it._saveRevision||0))dirtyItems33.delete(it.id)}finally{pendingWrites.delete(job)}}
-async function flushLibrary(){storageFailed=false;await Promise.all([...pendingWrites]);for(const id of [...dirtyItems33]){const it=S.items.find(i=>i.id===id);if(it)await persistNow(it);else dirtyItems33.delete(id)}await Promise.all([...pendingWrites]);if(storageFailed||dirtyItems33.size)throw Error('Saving did not finish. Retry closing after exporting your work.');document.querySelector('#saveAlert33')?.remove();document.querySelector('.brand')?.removeAttribute('data-save-error')}
+function clearGuideCover(g){
+  thumbCache.delete(g.id);g._catalogThumb=null;g.thumb=null;
+}
+function persist(it){if(it.guide){it._thumb=null;if(it===it.guide.steps[0])clearGuideCover(it.guide);return persist(it.guide)}dirtyItems33.add(it.id);it._saveRevision=(it._saveRevision||0)+1;clearTimeout(saveTimers[it.id]);saveTimers[it.id]=setTimeout(()=>{delete saveTimers[it.id];persistNow(it).catch(storageError)},350)}
+async function persistNow(it){if(deletedItemIds.has(it.id)){dirtyItems33.delete(it.id);return}const revision=it._saveRevision||0;clearTimeout(saveTimers[it.id]);delete saveTimers[it.id];const job=idOp104(it.id,async()=>{
+  if(deletedItemIds.has(it.id))return;
+  const rec=await recordItem(it);
+  if(revision===(it._saveRevision||0))await dbPut(rec);
+});pendingWrites.add(job);try{await job;if(revision===(it._saveRevision||0))dirtyItems33.delete(it.id)}finally{pendingWrites.delete(job)}}
+async function flushLibrary(){storageFailed=false;await Promise.all([...pendingWrites,...idOps104.values()]);for(const id of [...dirtyItems33]){const it=S.items.find(i=>i.id===id);if(it)await persistNow(it);else dirtyItems33.delete(id)}await Promise.all([...pendingWrites]);if(storageFailed||dirtyItems33.size)throw Error('Saving did not finish. Retry closing after exporting your work.');document.querySelector('#saveAlert33')?.remove();document.querySelector('.brand')?.removeAttribute('data-save-error')}
 async function imageFromBlob(blob){const u=URL.createObjectURL(blob);try{const im=new Image();im.src=u;let tm;await Promise.race([im.decode(),new Promise((_,no)=>{tm=setTimeout(()=>no(Error('The capture took too long to load. Try opening it again.')),45000)})]).finally(()=>clearTimeout(tm));return canvasFrom(im)}finally{URL.revokeObjectURL(u)}}
 async function hydrate(it){if(!it||!it._lazy)return it;if(it._loading)return it._loading;it._loading=(async()=>{await idOps104.get(it.id);const r=await dbRead(it.id);if(!r)throw Error('The saved capture could not be found.');if(r.savedPath)it.savedPath=r.savedPath;if(r.kind==='image'){it.base=await imageFromBlob(r.png);if(r.blank)it.base._blank=true;it.width=it.base.width;it.height=it.base.height;it.shapes=r.shapes||[];it.fx=r.fx||FXBLANK();it.undo=[];it.redo=[]}else if(r.kind==='video'){Object.assign(it,{blob:r.blob,mp4:r.mp4,webm:r.webm,edit:r.edit,_edBlobs:r.editBlobs||{},url:URL.createObjectURL(r.blob)})}else if(r.kind==='text'){Object.assign(it,{text:r.text||'',html:r.html||'',src:r.src||null,thumb:r.thumb||it.thumb||null})}else if(r.kind==='audio'){Object.assign(it,{tracks:r.tracks||[],blob:r.blob,dur:r.dur||0,edit:r.edit||null,audioProject:r.audioProject||null,audioLegacy:r.audioLegacy||null,thumb:r.thumb||it.thumb||null})}else{it.steps=[];it.pageShapes=r.pageShapes||[];it.numColor=r.numColor;for(const st of r.steps||[])it.steps.push({id:st.id,kind:'image',name:'Step',title:st.title,text:st.text,base:await imageFromBlob(st.png),shapes:st.shapes||[],fx:st.fx||FXBLANK(),undo:[],redo:[],guide:it})}it._lazy=false;bumpItem(it);return it})();try{return await it._loading}finally{delete it._loading}}
 function metaItem(r){return{...r,_catalogThumb:r.thumb||null,_lazy:true,base:null,shapes:[],fx:FXBLANK(),undo:[],redo:[],steps:r.kind==='guide'?Array.from({length:r.stepCount||0},()=>({})):undefined,blob:r.kind==='video'||r.kind==='audio'?{size:r.bytes||0}:undefined,tracks:r.kind==='audio'?Array.from({length:r.sourceCount||r.trackCount||1},()=>({})):undefined}}
@@ -423,7 +444,7 @@ const trash=[];
 function syncUndoDel(){const b=$('#undoDelBtn');if(b){b.hidden=!trash.length;b.textContent='Undo delete'+(trash.length>1?' ('+trash.length+')':'')}const l=$('#libUndo');if(l)l.disabled=!trash.length}
 function deleteItems(list,quiet){list=list.filter(it=>S.items.includes(it));if(!list.length)return;
   const rec=list.map(it=>({it,i:S.items.indexOf(it)})).sort((a,b)=>a.i-b.i);
-  list.forEach(it=>{clearTimeout(saveTimers[it.id]);delete saveTimers[it.id];deletedItemIds.add(it.id);S.items.splice(S.items.indexOf(it),1)});
+  list.forEach(it=>{clearTimeout(saveTimers[it.id]);delete saveTimers[it.id];deletedItemIds.add(it.id);thumbCache.delete(it.id);S.items.splice(S.items.indexOf(it),1)});
   /* 10.4.3: an item not opened this session exists here only as its library card, so keep its stored data until Undo delete can no longer bring it back */
   rec.forEach(r=>{const id=r.it.id,lazy=r.it._lazy;r.done=idOp104(id,async()=>{const snap=lazy?(await dbSnap104(id).catch(()=>null))||r.it._snap104||null:null;await dbDel(id);return snap})});
   trash.push(rec);while(trash.length>20)trash.shift().forEach(r=>{if(r.it.url)URL.revokeObjectURL(r.it.url)});
@@ -437,14 +458,32 @@ function undoDelete(){const rec=trash.pop();if(!rec)return;for(const r of rec)S.
 const idOps104=new Map();function idOp104(id,fn){const p=(idOps104.get(id)||Promise.resolve()).catch(()=>{}).then(fn);const q=p.catch(()=>{});idOps104.set(id,q);q.then(()=>{if(idOps104.get(id)===q)idOps104.delete(id)});return p}
 async function dbSnap104(id){const db=await idb();return new Promise((resolve,reject)=>{const t=db.transaction(['items','catalog']),out={};t.objectStore('items').get(id).onsuccess=e=>out.item=e.target.result;t.objectStore('catalog').get(id).onsuccess=e=>out.cat=e.target.result;t.oncomplete=()=>resolve(out.item?out:null);t.onerror=()=>reject(t.error)})}
 async function dbRestore104(snap){const db=await idb();await new Promise((resolve,reject)=>{const t=db.transaction(['items','catalog'],'readwrite');t.objectStore('items').put(snap.item);if(snap.cat)t.objectStore('catalog').put(snap.cat);t.oncomplete=resolve;t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error||Error('Restore was interrupted'))})}
-function removeItem(it){const i=S.items.indexOf(it);if(i<0)return;S.items.splice(i,1);dbDel(it.id);if(it.url)URL.revokeObjectURL(it.url);if(S.cur===it)openItem(S.items.find(i=>i.kind!=='text')||null);else renderTray()}
+function removeItem(it){const i=S.items.indexOf(it);if(i<0)return;S.items.splice(i,1);thumbCache.delete(it.id);dbDel(it.id);if(it.url)URL.revokeObjectURL(it.url);if(S.cur===it)openItem(S.items.find(i=>i.kind!=='text')||null);else renderTray()}
 // 8.07: effect sliders and colour pickers fire on every move; keep one undo step per burst of changes.
 let fxSnapT=0;function fxSnap(){if(Date.now()-fxSnapT>800)snap();fxSnapT=Date.now()}
 function snap(){const it=S.cur;if(it&&it.kind==='guide'){it.undo=it.undo||[];it.redo=[];it.undo.push({page:clone(it.pageShapes||[])});if(it.undo.length>100)it.undo.shift();return}if(!it||it.kind!=='image')return;it.undo.push({shapes:cloneShapes(it.shapes),base:it.base,fx:clone(it.fx),ws:S.ws?{ox:S.ws.ox,oy:S.ws.oy}:null,sn:S.stepNext});if(it.undo.length>100)it.undo.shift();it.redo=[];}
 function changed(){if(S.cur){persist(S.cur);thumbLater();}}
 let thumbT;function thumbLater(){clearTimeout(thumbT);thumbT=setTimeout(renderTray,400)}
-function undo(){const it=S.cur;if(!it||!it.undo||!it.undo.length)return;fxSnapT=0;if(it.kind==='guide'){it.redo.push({page:clone(it.pageShapes)});it.pageShapes=it.undo.pop().page;S.sel=null;drawPage();renderProps();changed();return}it.redo.push({shapes:cloneShapes(it.shapes),base:it.base,fx:clone(it.fx),ws:S.ws?{ox:S.ws.ox,oy:S.ws.oy}:null,sn:S.stepNext});const s=it.undo.pop();it.shapes=s.shapes;it.base=s.base;if(s.fx)it.fx=s.fx;if(s.sn!=null)S.stepNext=s.sn;if(s.ws&&S.ws){S.ws.ox=s.ws.ox;S.ws.oy=s.ws.oy}S.rz=null;S.fx=it.fx;S.sel=null;S.grp=[];S.cropRect=null;S.cutRect=null;S.simp=null;S.drag=null;layoutStage();render();renderProps();changed();}
-function redo(){const it=S.cur;if(!it||!it.redo||!it.redo.length)return;fxSnapT=0;if(it.kind==='guide'){it.undo.push({page:clone(it.pageShapes)});it.pageShapes=it.redo.pop().page;S.sel=null;drawPage();renderProps();changed();return}it.undo.push({shapes:cloneShapes(it.shapes),base:it.base,fx:clone(it.fx),ws:S.ws?{ox:S.ws.ox,oy:S.ws.oy}:null,sn:S.stepNext});const s=it.redo.pop();it.shapes=s.shapes;it.base=s.base;if(s.fx)it.fx=s.fx;if(s.sn!=null)S.stepNext=s.sn;if(s.ws&&S.ws){S.ws.ox=s.ws.ox;S.ws.oy=s.ws.oy}S.rz=null;S.fx=it.fx;S.sel=null;S.grp=[];S.cropRect=null;S.cutRect=null;S.simp=null;S.drag=null;layoutStage();render();renderProps();changed();}
+// A step operation owns just the affected step and its old index. Other steps
+// can still be added by the capture helper after this history entry was made.
+function rememberStep(g,step,index){
+  snap();Object.assign(g.undo.at(-1),{step,index});
+}
+function guideHistory(g,from,to){
+  const {page,step,index}=from.pop(),inverse={page:clone(g.pageShapes||[])};
+  if(step){
+    const now=g.steps.indexOf(step);
+    Object.assign(inverse,{step,index:now});
+    if(now>=0)g.steps.splice(now,1);
+    if(index>=0)g.steps.splice(index,0,step);
+    clearGuideCover(g);
+  }
+  to.push(inverse);g.pageShapes=page;S.sel=null;S.pdrag=null;
+  if(step)renderGuide();else drawPage();
+  renderProps();changed();
+}
+function undo(){const it=S.cur;if(!it||!it.undo||!it.undo.length)return;fxSnapT=0;if(it.kind==='guide'){return guideHistory(it,it.undo,it.redo)}it.redo.push({shapes:cloneShapes(it.shapes),base:it.base,fx:clone(it.fx),ws:S.ws?{ox:S.ws.ox,oy:S.ws.oy}:null,sn:S.stepNext});const s=it.undo.pop();it.shapes=s.shapes;it.base=s.base;if(s.fx)it.fx=s.fx;if(s.sn!=null)S.stepNext=s.sn;if(s.ws&&S.ws){S.ws.ox=s.ws.ox;S.ws.oy=s.ws.oy}S.rz=null;S.fx=it.fx;S.sel=null;S.grp=[];S.cropRect=null;S.cutRect=null;S.simp=null;S.drag=null;layoutStage();render();renderProps();changed();}
+function redo(){const it=S.cur;if(!it||!it.redo||!it.redo.length)return;fxSnapT=0;if(it.kind==='guide'){return guideHistory(it,it.redo,it.undo)}it.undo.push({shapes:cloneShapes(it.shapes),base:it.base,fx:clone(it.fx),ws:S.ws?{ox:S.ws.ox,oy:S.ws.oy}:null,sn:S.stepNext});const s=it.redo.pop();it.shapes=s.shapes;it.base=s.base;if(s.fx)it.fx=s.fx;if(s.sn!=null)S.stepNext=s.sn;if(s.ws&&S.ws){S.ws.ox=s.ws.ox;S.ws.oy=s.ws.oy}S.rz=null;S.fx=it.fx;S.sel=null;S.grp=[];S.cropRect=null;S.cutRect=null;S.simp=null;S.drag=null;layoutStage();render();renderProps();changed();}
 
 // ---------- layout ----------
 let vid=null;
@@ -958,8 +997,8 @@ function resizeImg(pct,skipSnap){const it=S.cur,k=pct/100;if(!k||k===1)return;if
 // ---------- export ----------
 function exportCanvas(){const it=S.cur,p=padFor(it.fx),c=document.createElement('canvas');c.width=it.base.width+p*2;c.height=it.base.height+p*2;drawComposite(c.getContext('2d'),it,p,false);return c}
 let dl=null;(async()=>{try{dl=await window.claude?.use?.('downloads')}catch(e){dl=null}})();
-async function saveBlob(blob,name,label){
-  if(window.bench){const tgt=saveTarget9,owner=saveOwner9;saveTarget9=null;saveOwner9=null;try{const r=await window.bench.save(name,await blob.arrayBuffer(),tgt);if(r){toastSaved((label||'Saved to')+' '+r,r,label?7000:6000);if(owner&&r===tgt&&owner.savedPath!==r){owner.savedPath=r;persist(owner);syncFormats()}}else document.querySelectorAll('.toast').forEach(x=>x.remove())}catch(e){toast('Could not save the file.')}return}
+async function saveBlob(blob,name,label,tgt=null,owner=null){
+  if(window.bench){try{const r=await window.bench.save(name,await blob.arrayBuffer(),tgt);if(r){toastSaved((label||'Saved to')+' '+r,r,label?7000:6000);if(owner&&r===tgt){sessionSaved34.add(owner.id);if(owner.savedPath!==r){owner.savedPath=r;persist(owner);syncFormats()}}}else document.querySelectorAll('.toast').forEach(x=>x.remove())}catch(e){toast('Could not save the file.')}return}
   if(dl){try{const r=await dl.save({filename:name,data:blob});toast('Saved '+name);return}catch(e){if(e&&e.code==='declined')return;if(e&&e.code==='rate_limited'){toast('A save prompt is already open.');return}}}
   try{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000);}catch(e){toast('Saving is not available in this view.')}
 }
@@ -975,31 +1014,39 @@ async function icoBlob(c){const k=Math.min(1,256/Math.max(c.width,c.height)),w=M
   v.setUint16(2,1,true);v.setUint16(4,1,true);hd[6]=w>=256?0:w;hd[7]=h>=256?0:h;v.setUint16(10,1,true);v.setUint16(12,32,true);v.setUint32(14,png.length,true);v.setUint32(18,22,true);
   return new Blob([hd,png],{type:'image/x-icon'})}
 // 9.01: the first Save opens the Windows dialog with every file type (Saveit file first); after that Save writes over the same file.
-let saveTarget9=null,saveOwner9=null;
 // 10.0.9: Save asks once per session per item before it starts writing over the same file
 const sessionSaved34=new Set();
 function saveExts9(it){const k=it.kind==='image'&&it.guide?'image':it.kind,l=(FORMATS[k]||FORMATS.image).map(x=>x[0]);if(it.kind==='video')return l.filter(x=>x==='mp4'?it.mp4:x==='webm'?it.webm:x==='gif');if(it.kind==='audio')return l;return['saveit',...l.filter(x=>x!=='saveit')]}
-async function save(fmtArg){const it=S.cur;if(!it)return;commitText();saveTarget9=null;saveOwner9=null;let fmt=typeof fmtArg==='string'?fmtArg:$('#fmt').value;
-  if(typeof fmtArg!=='string'&&window.bench?.savePick){let p=it.savedPath;if(!p||!sessionSaved34.has(it.id)){const ex=saveExts9(it),pe=p?p.split('.').pop().toLowerCase():fmt;if(pe&&ex.includes(pe)){ex.splice(ex.indexOf(pe),1);ex.unshift(pe)}p=await window.bench.savePick(p?p.replace(/\.[^.\\]+$/,''):baseName(it),ex);if(!p)return;sessionSaved34.add(it.id)}fmt=p.split('.').pop().toLowerCase();saveTarget9=p;saveOwner9=it}
+async function save(fmtArg){const it=S.cur;if(!it)return;commitText();let target=null;let fmt=typeof fmtArg==='string'?fmtArg:$('#fmt').value;
+  if(typeof fmtArg!=='string'&&window.bench?.savePick){let p=it.savedPath;if(!p||!sessionSaved34.has(it.id)){const ex=saveExts9(it),pe=p?p.split('.').pop().toLowerCase():fmt;if(pe&&ex.includes(pe)){ex.splice(ex.indexOf(pe),1);ex.unshift(pe)}p=await window.bench.savePick(p?p.replace(/\.[^.\\]+$/,''):baseName(it),ex);if(!p)return;}fmt=p.split('.').pop().toLowerCase();target=p}
+  // The picker and encoder can finish after another save or a switch of editors.
+  if(S.cur!==it){toast('Save cancelled because the open item changed.');return}
+  const stem=baseName(it),nameFor=ext=>stem+'.'+ext;
+  const write=(blob,name,label)=>saveBlob(blob,name,label,target,it);
+  if(fmt!=='saveit')try{
+    if(it.kind==='image')await readyShapes(it.shapes);
+    if(it.kind==='guide')for(const st of it.steps)await readyShapes(st.shapes);
+  }catch(e){actionError(e);return}
+  if(S.cur!==it){toast('Save cancelled because the open item changed.');return}
   // 10.4.6: picking a .pptx name in the Save box wrote a PNG picture (or, for a guide, nothing) under that name
-  if(fmt==='pptx'&&(it.kind==='image'||it.kind==='guide')){const tgt=saveTarget9,own=saveOwner9;saveTarget9=null;saveOwner9=null;toast('Preparing the PowerPoint…',0);try{const b=await pptx33(it,true);if(!b)return;saveTarget9=tgt;saveOwner9=own;await saveBlob(b,fileName('pptx'))}catch(e){actionError(e)}return}
-  if(it.kind==='video'){if(fmt==='gif'){saveTarget9=null;saveOwner9=null;if(vid&&vid._ctl)vid._ctl.saveGif();return}const ctl97=vid&&vid._ctl;if(ctl97&&((ctl97.needsRender&&ctl97.needsRender())||(fmt==='mp4'&&VEdit.needsMp4Render(it)))){const tgt=saveTarget9,own=saveOwner9,len=ctl97.duration?ctl97.duration():0,lenT=len?' ('+Math.floor(len/60)+':'+String((len%60).toFixed(1)).padStart(4,'0')+')':'';saveTarget9=null;saveOwner9=null;
+  if(fmt==='pptx'&&(it.kind==='image'||it.kind==='guide')){toast('Preparing the PowerPoint…',0);try{const b=await pptx33(it,true);if(!b)return;await write(b,nameFor('pptx'))}catch(e){actionError(e)}return}
+  if(it.kind==='video'){if(fmt==='gif'){if(vid&&vid._ctl)vid._ctl.saveGif();return}const ctl97=vid&&vid._ctl;if(ctl97&&((ctl97.needsRender&&ctl97.needsRender())||(fmt==='mp4'&&VEdit.needsMp4Render(it)))){const len=ctl97.duration?ctl97.duration():0,lenT=len?' ('+Math.floor(len/60)+':'+String((len%60).toFixed(1)).padStart(4,'0')+')':'';
     toast('Saving your edited video'+lenT+'… Cancel is in Export.',9000);
-    (async()=>{try{const o=await ctl97.renderBlob(fmt==='mp4'?'mp4':'webm');if(!o){toast('Save cancelled. Nothing was written.',5000);return}const b2=fmt==='mp4'?o.mp4:(o.webm||o.mp4);if(!b2){toast('MP4 could not be made here. Choose WebM.',6000);return}saveTarget9=tgt;saveOwner9=own;saveBlob(b2,fileName(fmt),'Saved the edited video'+lenT+' to')}catch(e){toast('Could not save: '+(e.message||e),6000)}})();return}
-  let b=fmt==='mp4'?it.mp4:it.webm;if(b&&fmt!=='mp4'&&window.WebmFix)b=await WebmFix.ensure(b);if(!b){toast(fmt==='mp4'?'This recording was made without MP4. Choose WebM, or record again in this version to get both.':'This recording only has MP4. Choose MP4.',6000);return}saveBlob(b,fileName(fmt));return}
-  if(it.kind==='audio'){const tgt=saveTarget9,own=saveOwner9;saveTarget9=null;saveOwner9=null;const af=fmt==='mp3'||fmt==='m4a'?fmt:'wav';toast(af==='m4a'?'Making the M4A…':af==='mp3'?'Making the MP3…':'Mixing the audio…',af==='m4a'?9000:3000);try{const b=await AEdit.renderAs(it,af);saveTarget9=tgt;saveOwner9=own;await saveBlob(b,fileName(af),'Saved the audio ('+AEdit.fmt(it.dur||0)+') to')}catch(e){toast('Could not save the audio: '+(e.message||e),6000)}return}
-  if(fmt==='saveit')return saveSaveit(it.guide&&false?it.guide:it);
-  if(it.kind==='guide'){if(fmt==='docx')return exportDocx(it);if(fmt==='pdf'){saveTarget9=null;saveOwner9=null;return exportPdf(it)}if(fmt==='jpg')return exportGuideJpg(it);if(fmt==='png'){const pc=renderPageCanvas(it,2);pc.canvas.toBlob(b=>saveBlob(b,safeName(it.title)+'.png'),'image/png');return}return}
+    (async()=>{try{const o=await ctl97.renderBlob(fmt==='mp4'?'mp4':'webm');if(!o){toast('Save cancelled. Nothing was written.',5000);return}const b2=fmt==='mp4'?o.mp4:o.webm;if(!b2){toast(fmt==='mp4'?'MP4 could not be made here. Choose WebM.':'WebM could not be made here. Choose MP4.',6000);return}write(b2,nameFor(fmt),'Saved the edited video'+lenT+' to')}catch(e){toast('Could not save: '+(e.message||e),6000)}})();return}
+  let b=fmt==='mp4'?it.mp4:it.webm;if(b&&fmt!=='mp4'&&window.WebmFix)b=await WebmFix.ensure(b);if(!b){toast(fmt==='mp4'?'This recording was made without MP4. Choose WebM, or record again in this version to get both.':'This recording only has MP4. Choose MP4.',6000);return}write(b,nameFor(fmt));return}
+  if(it.kind==='audio'){const af=fmt==='mp3'||fmt==='m4a'?fmt:'wav';toast(af==='m4a'?'Making the M4A…':af==='mp3'?'Making the MP3…':'Mixing the audio…',af==='m4a'?9000:3000);try{const b=await AEdit.renderAs(it,af);await write(b,nameFor(af),'Saved the audio ('+AEdit.fmt(it.dur||0)+') to')}catch(e){toast('Could not save the audio: '+(e.message||e),6000)}return}
+  if(fmt==='saveit')return saveSaveit(it,write);
+  if(it.kind==='guide'){if(target){const blob=await blobFor(it,fmt);if(blob)return write(blob,nameFor(fmt));return}if(fmt==='docx')return exportDocx(it);if(fmt==='pdf'){return exportPdf(it)}if(fmt==='jpg')return exportGuideJpg(it);if(fmt==='png'){const pc=renderPageCanvas(it,2);pc.canvas.toBlob(b=>write(b,safeName(it.title)+'.png'),'image/png');return}return}
   const c=exportCanvas();
-  if(fmt==='jpg'){const j=document.createElement('canvas');j.width=c.width;j.height=c.height;const g=j.getContext('2d');g.fillStyle='#ffffff';g.fillRect(0,0,j.width,j.height);g.drawImage(c,0,0);j.toBlob(b=>saveBlob(b,fileName('jpg')),'image/jpeg',saveQuality);return}
-  if(fmt==='webp'){c.toBlob(b=>saveBlob(b,fileName('webp')),'image/webp',saveQuality);return}
-  if(fmt==='bmp')return saveBlob(bmpBlob(c),fileName('bmp'));
-  if(fmt==='ico')return saveBlob(await icoBlob(c),fileName('ico'));
-  if(fmt==='svg'){const u=c.toDataURL('image/png');return saveBlob(new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${c.width}" height="${c.height}" viewBox="0 0 ${c.width} ${c.height}"><image width="${c.width}" height="${c.height}" xlink:href="${u}" href="${u}"/></svg>`],{type:'image/svg+xml'}),fileName('svg'))}
-  if(fmt==='html'){const u=c.toDataURL('image/png');return saveBlob(new Blob([`<!doctype html><html><head><meta charset="utf-8"><title>${escH(it.name||'Capture')}</title></head><body style="margin:0;background:#1b1d1f;display:grid;place-items:center;min-height:100vh"><img alt="${escH(it.name||'Capture')}" src="${u}" style="max-width:100%;height:auto"></body></html>`],{type:'text/html'}),fileName('html'))}
-  if(fmt==='pdf')return pdfFromImages([c],it.name,fileName('pdf'));
-  if(fmt==='docx'){const png=new Uint8Array(await (await new Promise(r=>c.toBlob(r,'image/png'))).arrayBuffer());return saveBlob(buildDocx(it.name,'',[{png,w:c.width,h:c.height}]),fileName('docx'))}
-  c.toBlob(b=>saveBlob(b,fileName('png')),'image/png')}
+  if(fmt==='jpg'){const j=document.createElement('canvas');j.width=c.width;j.height=c.height;const g=j.getContext('2d');g.fillStyle='#ffffff';g.fillRect(0,0,j.width,j.height);g.drawImage(c,0,0);j.toBlob(b=>write(b,nameFor('jpg')),'image/jpeg',saveQuality);return}
+  if(fmt==='webp'){c.toBlob(b=>write(b,nameFor('webp')),'image/webp',saveQuality);return}
+  if(fmt==='bmp')return write(bmpBlob(c),nameFor('bmp'));
+  if(fmt==='ico')return write(await icoBlob(c),nameFor('ico'));
+  if(fmt==='svg'){const u=c.toDataURL('image/png');return write(new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${c.width}" height="${c.height}" viewBox="0 0 ${c.width} ${c.height}"><image width="${c.width}" height="${c.height}" xlink:href="${u}" href="${u}"/></svg>`],{type:'image/svg+xml'}),nameFor('svg'))}
+  if(fmt==='html'){const u=c.toDataURL('image/png');return write(new Blob([`<!doctype html><html><head><meta charset="utf-8"><title>${escH(it.name||'Capture')}</title></head><body style="margin:0;background:#1b1d1f;display:grid;place-items:center;min-height:100vh"><img alt="${escH(it.name||'Capture')}" src="${u}" style="max-width:100%;height:auto"></body></html>`],{type:'text/html'}),nameFor('html'))}
+  if(fmt==='pdf')return pdfFromImages([c],it.name,nameFor('pdf'),true,write);
+  if(fmt==='docx'){const png=new Uint8Array(await (await new Promise(r=>c.toBlob(r,'image/png'))).arrayBuffer());return write(buildDocx(it.name,'',[{png,w:c.width,h:c.height}]),nameFor('docx'))}
+  c.toBlob(b=>write(b,nameFor('png')),'image/png')}
 function saveAs(){const it=S.cur;if(!it){toast('Open something first.');return}if($('#saveAsModal'))return;
   const k=it.kind==='image'&&it.guide?'image':it.kind,list=FORMATS[k]||FORMATS.image,m=document.createElement('div');m.className='modal';m.id='saveAsModal';
   const cur=lastFmt[k]||list[0][0];
@@ -1528,6 +1575,7 @@ function eraseSeg(x0,y0,x1,y1){const it=S.cur,sz=+(S.p.eraseSize||24),what=S.p.e
   if(what!=='pixels'){const r=sz/2,probe=[[0,0],[r,0],[-r,0],[0,r],[0,-r],[r*.7,r*.7],[-r*.7,r*.7],[r*.7,-r*.7],[-r*.7,-r*.7]];let removed=false;
     for(let i=0;i<=n;i++){const x=x0+(x1-x0)*i/n,y=y0+(y1-y0)*i/n;for(const [dx,dy] of probe){let s;while((s=hit(x+dx,y+dy))){const k=it.shapes.indexOf(s);if(k<0)break;it.shapes.splice(k,1);removed=true}}}
     if(removed){S.sel=null;S.grp=[];renumber()}if(what==='objects')return}
+  stepPngs.delete(it);
   const g=it.base.getContext('2d'),mode=S.p.eraseTo||'match';g.save();if(mode==='transparent')g.globalCompositeOperation='destination-out';
   if(mode==='match'){const c=ImgTools.ringColor(S.drag?.src||it.base,{x:Math.round(x1-sz/2),y:Math.round(y1-sz/2),w:Math.round(sz),h:Math.round(sz)});g.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`}else g.fillStyle=mode==='white'?'#fff':'#000';
   for(let i=0;i<=n;i++){const x=x0+(x1-x0)*i/n,y=y0+(y1-y0)*i/n;
@@ -1797,7 +1845,7 @@ function libBatch(move){const l=libChosen();if(!l.length)return;if($('#libBatch'
     if(!e.target.closest('[data-go]'))return;const fm={};m.querySelectorAll('[data-g]').forEach(s=>fm[s.dataset.g]=s.value);m.remove();
     toast('Preparing files…',2500);const files=[],used=new Set(),skipped=[],moved=[],keep=S.cur;
     for(const it of l){const fmt=fm[kindOf(it)];let blob=null;try{blob=await blobFor(it,fmt)}catch(err){blob=null}
-      if(!blob){skipped.push(itemName(it));continue}let nm=baseName(it),n=nm,k=2;while(used.has(n+'.'+fmt))n=nm+'-'+k++;used.add(n+'.'+fmt);files.push({name:n+'.'+fmt,blob});moved.push(it)}
+      if(!blob?.size){skipped.push(itemName(it));continue}let nm=baseName(it),n=nm,k=2;while(used.has(n+'.'+fmt))n=nm+'-'+k++;used.add(n+'.'+fmt);files.push({name:n+'.'+fmt,blob});moved.push(it)}
     if(keep&&S.cur!==keep&&S.items.includes(keep))openItem(keep);
     if(!files.length){toast('Nothing could be saved in that format.');return}
     const where=await saveMany(files);if(!where)return;
@@ -1805,6 +1853,10 @@ function libBatch(move){const l=libChosen();if(!l.length)return;if($('#libBatch'
     else toast(`Saved ${files.length} file${files.length>1?'s':''} to ${where}`+(skipped.length?`. Skipped ${skipped.length}.`:''),6000);
     renderLib()}}
 async function blobFor(it,fmt){await hydrate(it);
+  if(fmt!=='saveit'){
+    if(it.kind==='image')await readyShapes(it.shapes);
+    if(it.kind==='guide')for(const st of it.steps)await readyShapes(st.shapes);
+  }
   if(it.kind==='text')return fmt==='html'?new Blob(['<!doctype html><html><head><meta charset="utf-8"><title>'+escH(it.name||'')+'</title></head><body style="white-space:pre-wrap;font:11pt/1.45 Segoe UI,Calibri,sans-serif">'+(it.html||escH(it.text||''))+'</body></html>'],{type:'text/html'}):new Blob(['\ufeff'+String(it.text||'').replace(/\r?\n/g,'\r\n')],{type:'text/plain'});
   // 10.5.5: an edited video is saved as it looks and sounds now. Library > Save… and Move out… used to write the recording
   // as it was made (always for WebM, and for MP4 unless it had to be converted), and Move out then deleted the item with its edits.
@@ -2092,11 +2144,12 @@ function renderGuide(){const g=S.cur;if(!g||g.kind!=='guide')return;const G=$('#
     sec.querySelectorAll('[data-f]').forEach(inp=>inp.oninput=()=>{st[inp.dataset.f]=inp.value;persist(g);drawPage()});
     sec.querySelectorAll('button[data-a]').forEach(b=>b.onclick=e=>{e.stopPropagation();const a=b.dataset.a;
       if(a==='edit'){setTool('select');openItem(st);return}
+      if(['up','down','del'].includes(a)){rememberStep(g,st,i);clearGuideCover(g)}
       if(a==='up'&&i>0){g.steps.splice(i-1,0,g.steps.splice(i,1)[0])}
       if(a==='down'&&i<g.steps.length-1){g.steps.splice(i+1,0,g.steps.splice(i,1)[0])}
       if(a==='copy'){S.stepClip={base:canvasFrom(st.base),shapes:clone(st.shapes),fx:clone(st.fx),title:st.title,text:st.text};toast(`Step ${i+1} copied. Press Paste on any step to put it above that step.`);G.querySelectorAll('button[data-a="paste"]').forEach(x=>x.disabled=false);renderGuideProps($('#props'),g);return}
       if(a==='paste'){pasteStep(g,i);return}
-      if(a==='del'){g.steps.splice(i,1)}
+      if(a==='del'){g.steps.splice(i,1);g.pageShapes=g.pageShapes.filter(s=>s.anchor!==st.id);S.sel=null;toast('Step deleted. Press Ctrl+Z to restore it.')}
       persist(g);renderGuide();renderTray();renderGuideProps($('#props'),g)})});
   const pg=$('#gpage');pg.classList.toggle('drawing',S.tool!=='select');
   pg.addEventListener('pointerdown',pageDown,true);
@@ -2105,6 +2158,7 @@ function renderGuide(){const g=S.cur;if(!g||g.kind!=='guide')return;const G=$('#
   drawPage();
 }
 function pasteStep(g,i){const c=S.stepClip;if(!c)return;const st={id:'s'+Date.now()+'-'+(uid++),kind:'image',name:'Step',title:c.title,text:c.text,base:canvasFrom(c.base),shapes:clone(c.shapes),fx:clone(c.fx),undo:[],redo:[],guide:g};
+  rememberStep(g,st,-1);clearGuideCover(g);
   g.steps.splice(i==null?g.steps.length:i,0,st);persist(g);renderGuide();renderTray();renderGuideProps($('#props'),g);toast(i==null?'Step pasted at the end':`Step pasted as step ${i+1}`)}
 function anchorTops(){const m={'':0};document.querySelectorAll('#gpage .gstep').forEach(sec=>m[sec.dataset.id]=sec.offsetTop);return m}
 function pageGeom(){const pg=$('#gpage');return pg?{w:pg.clientWidth,h:pg.scrollHeight}:{w:0,h:0}}
@@ -2284,7 +2338,7 @@ async function pdfBlob(canvases,fitImage=false){const enc=t=>new TextEncoder().e
     offs[5+3*i]=len;push(enc(`${5+3*i} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpgs[i].length} >>\nstream\n`));push(jpgs[i]);push(enc('\nendstream\nendobj\n'))});
   const xr=len,tot=3*n+3;let x='xref\n0 '+tot+'\n0000000000 65535 f \n';for(let id=1;id<tot;id++)x+=String(offs[id]).padStart(10,'0')+' 00000 n \n';
   push(enc(x+`trailer\n<< /Size ${tot} /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`));return new Blob(parts,{type:'application/pdf'})}
-async function pdfFromImages(canvases,title,name,fitImage=true){toast('Building the PDF…',1500);try{saveBlob(await pdfBlob(canvases,fitImage),name)}catch(e){toast('Could not build the PDF: '+(e.message||e))}}
+async function pdfFromImages(canvases,title,name,fitImage=true,write=saveBlob){toast('Building the PDF…',1500);try{await write(await pdfBlob(canvases,fitImage),name)}catch(e){toast('Could not build the PDF: '+(e.message||e))}}
 // 10.0.9: real, searchable text. One block per step that never splits across pages.
 function guideHtml34(g,secs){const e=escH,c=g.numColor||'#e5372a',b64=u=>{let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s)};
   return `<!doctype html><html><head><meta charset="utf-8"><title>${e(g.title||'Step guide')}</title><style>@page{size:Letter;margin:.6in}body{font-family:'Segoe UI',Arial,sans-serif;color:#1d2327}h1{font-size:24pt;margin:0 0 4pt}.sub{color:#5b6670;margin:0 0 18pt}.st{break-inside:avoid;page-break-inside:avoid;margin:0 0 18pt}.st h2{font-size:14pt;margin:0 0 6pt}.n{display:inline-block;min-width:22pt;height:22pt;border-radius:11pt;background:${c};color:#fff;text-align:center;line-height:22pt;font-size:11pt;margin-right:8pt}.st p{margin:0 0 6pt;white-space:pre-wrap}.st img{max-width:100%;max-height:7in;border:1px solid #d0d5da}</style></head><body><h1>${e(g.title||'Step guide')}</h1><p class="sub">${g.steps.length} step${g.steps.length===1?'':'s'} \u00b7 ${new Date().toLocaleDateString()}</p>${secs.map((s,i)=>`<div class="st"><h2><span class="n">${i+1}</span>${e(s.title||s.heading)}</h2>${s.text?`<p>${e(s.text)}</p>`:''}<img alt="${e(s.title||s.heading)}" src="data:image/png;base64,${b64(s.png)}"></div>`).join('')}</body></html>`}
@@ -2308,9 +2362,9 @@ function saveitBlob(it){let doc={app:'Saveit',format:1,kind:it.kind,saved:new Da
   else if(it.kind==='guide')Object.assign(doc,{title:it.title,numColor:it.numColor,pageShapes:it.pageShapes||[],steps:it.steps.map(st=>({id:st.id,title:st.title,text:st.text,png:st.base.toDataURL('image/png'),shapes:st.shapes,fx:st.fx}))});
   else return null;
   return new Blob([JSON.stringify(doc)],{type:'application/json'})}
-async function saveSaveit(it){toast('Saving…',0);const blob=saveitBlob(it);if(!blob){toast('Recordings save as MP4 or WebM.');return}
+async function saveSaveit(it,write=saveBlob){toast('Saving…',0);const blob=saveitBlob(it);if(!blob){toast('Recordings save as MP4 or WebM.');return}
   const name=(it.kind==='guide'?safeName(it.title):fileName('x').replace(/\.x$/,''))+(window.bench?'.saveit':'.saveit.json');
-  saveBlob(blob,name)}
+  return write(blob,name)}
 async function openSaveit(f){try{const d=JSON.parse(await f.text());if(d.app!=='Saveit')throw 0;
   if(d.kind==='image'){const c=await dataUrlCanvas(d.png);addImage(c,d.name,{shapes:d.shapes||[],fx:d.fx||defFx()});}
   else if(d.kind==='guide'){const g=newGuide(d.title);g.numColor=d.numColor||g.numColor;g.pageShapes=d.pageShapes||[];
@@ -2398,7 +2452,6 @@ buildRail();$('#rail').append(workflowBar);
 // Toolbar layout requested by the owner. Preserve existing action handlers.
 FORMATS.image.push(['pptx','PowerPoint presentation']);FORMATS.guide.push(['pptx','PowerPoint presentation']);
 FMT_NOTE.pptx='Slides with screenshot images and editable titles and descriptions';
-const saveBefore34=save;save=async function(format){const f=typeof format==='string'?format:$('#fmt').value;if(f==='pptx')return pptx33().catch(actionError);return saveBefore34(format)};
 
 const style34=document.createElement('style');style34.textContent=`
 .top{gap:12px;padding:8px 14px!important;align-items:center}

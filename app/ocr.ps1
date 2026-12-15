@@ -185,8 +185,22 @@ try {
    if ($env:SAVEIT_OCR_DEBUG) { [Console]::Error.WriteLine("clean=$clean aspect=$($asp -join ',') k=$k missed=$missed t=$($watch.ElapsedMilliseconds) first=$firstMs") }
    if (-not $clean -or $missed -ge 2) {
     $tries=@(,@($nb,1,1,'cleaned')); if ($odd) { $tries+=,@($original,$k,1,'width'); $tries+=,@($nb,$k,1,'cleaned-width') }
+    # A long dropped run (for example a file path) can survive both the
+    # first pass and the isolated crop. Try another sampling grid only for
+    # a substantial gap within a line. Keep the usual scoring rules.
+    $wideGap=$false
+    foreach ($line in $best.lines) {
+     $prev=$null
+     foreach ($word in $line.words) {
+      $box=$word.rect
+      if ($prev -and $box.x-($prev.x+$prev.w) -gt 5*$line.rect.h) { $wideGap=$true; break }
+      $prev=$box
+     }
+     if ($wideGap) { break }
+    }
+    if ($wideGap) { $tries+=,@($original,1,1,'resampled') }
     $first=$best; $script:extra=$true
-    foreach ($t in $tries) { $r=Read-Pass $t[0] $t[1] $t[2] $t[3]; if ($r.score -gt $best.score+0.5) { $best=$r }
+    foreach ($t in $tries) { if ($t[3] -eq 'resampled') { $script:extraScales=@(2.5) }; $r=Read-Pass $t[0] $t[1] $t[2] $t[3]; if ($r.score -gt $best.score+0.5) { $best=$r }
      # lines found only in the extra reading, added to the first reading
      $add=@($r.lines|Where-Object{ $a=$_.rect; -not ($first.lines|Where-Object{ $b=$_.rect; [Math]::Min($a.x+$a.w,$b.x+$b.w)-[Math]::Max($a.x,$b.x) -gt 0 -and [Math]::Min($a.y+$a.h,$b.y+$b.h)-[Math]::Max($a.y,$b.y) -gt 0 }) })
      if ($add.Count -gt 0 -and $first.lines.Count -gt 0) { $m=[System.Collections.Generic.List[object]]::new(); $m.AddRange([object[]]@($first.lines)); $m.AddRange([object[]]$add); $ms=[Prep]::Score([string[]]@($m|ForEach-Object{$_.text}))

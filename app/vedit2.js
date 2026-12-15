@@ -909,12 +909,16 @@ function mount(host,it,api){css();HK=api;
   async function run(kind){if(exp||!ready)return;exp={cancel:false};eng.pause();const bar=R('prog'),fill=bar.firstElementChild,stopB=q('[data-a="stop"]');bar.hidden=false;stopB.hidden=false;fill.style.width='0';const prog=p=>{fill.style.width=Math.round(p*100)+'%'};
     try{
       if(kind==='video'){const sz=R('osize').value;let cw=e.W,ch=e.H;if(sz!=='project'){ch=+sz;cw=Math.round(ch*e.W/e.H)}cw&=~1;ch&=~1;toast('Saving edited video… every frame is drawn, so nothing is dropped.',6000);
-        const o=await eng.exportRun(cw,ch,prog,exp,{fmt:'mp4'});if(!o)return;const n=api.addVideo(o.mp4||o.webm,(it.name||'Video')+' (edited)',it.thumb);n.webm=o.webm||null;n.mp4=o.mp4||null;api.persist(n);toast('Saved as a new video in your library.')}
+        const o=await eng.exportRun(cw,ch,prog,exp,{fmt:'mp4'});if(!o||exp.cancel||dead)return;
+        // Rendering has finished. Opening our own result must not trip the
+        // editor switch guard that protects an in-progress export.
+        exp=null;
+        const n=api.addVideo(o.mp4||o.webm,(it.name||'Video')+' (edited)',it.thumb);n.webm=o.webm||null;n.mp4=o.mp4||null;api.persist(n);toast('Saved as a new video in your library.')}
       else{const fps=clamp(+R('fps').value||10,1,30),w=Math.max(2,Math.min(e.W,Math.max(64,+R('gw').value||480)))&~1,h=Math.round(w*e.H/e.W)&~1,T=D();let n=Math.max(1,Math.floor(T*fps)),times=Array.from({length:n},(_,i)=>i/fps),capped=false;if(n>900){times=Array.from({length:900},(_,i)=>i*T/900);capped=true}
         const gw=new GifWriter(w,h,true);toast('Making GIF…',3000);const ok=await eng.renderTimes(times,w,h,(g,i)=>{gw.addFrame(g.getImageData(0,0,w,h).data,Math.round(100/(capped?900/T:fps)));prog((i+1)/times.length)},exp);
         if(!ok)return;await api.saveBlob(gw.finish(),api.baseName(it)+'.gif');if(capped)toast('That was long, so frames were thinned to keep the GIF a sensible size.',5000)}
     }catch(err){toast('Export failed: '+(err.message||err),6000)}
-    finally{exp=null;bar.hidden=true;stopB.hidden=true;try{eng.seek(0)}catch(_){}}}
+    finally{exp=null;bar.hidden=true;stopB.hidden=true;try{if(!dead)eng.seek(0)}catch(_){}}}
   // ----- keys -----
   // which buttons were reached with the keyboard (Chrome's :focus-visible turns on for any focused button once a key is pressed, so it can't tell)
   let lastInput='key';const kbdFocused=new WeakSet(),onPtr=()=>{lastInput='mouse'},onKey=()=>{lastInput='key'},onFocus=ev=>{if(ev.target&&ev.target.matches&&ev.target.matches('button,summary,[role=button],a')){if(lastInput==='key')kbdFocused.add(ev.target);else kbdFocused.delete(ev.target)}};

@@ -1,6 +1,7 @@
 <#
 Saveit test runner: one command, one summary.
 
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-all.ps1 -Full -BrowserOnly     # all browser tests, no runtime or desktop
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-all.ps1 -Quick                 # 5-10 min: node tests + the main real-app checks
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-all.ps1 -Quick -Area grabtext   # only what belongs to one part of Saveit
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-all.ps1 -Full                  # everything (about 45 min), before installing or releasing
@@ -19,7 +20,7 @@ Areas: grabtext, capture, editor, library, video, audio, update (several: -Area 
 Results: <Out>\summary.txt (and summary.json), with one log per test.
 #>
 param(
-  [switch]$Quick, [switch]$Full, [switch]$Stress,
+  [switch]$Quick, [switch]$Full, [switch]$Stress, [switch]$BrowserOnly,
   [string[]]$Area = @(),
   [int]$Parallel = 3,
   [string]$Out = (Join-Path $env:TEMP ('saveit-tests-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))),
@@ -38,11 +39,17 @@ $nm = @($env:SAVEIT_NODE_MODULES, $env:NODE_PATH, (Join-Path $Repo 'node_modules
   Where-Object { $_ -and (Test-Path (Join-Path $_ 'playwright')) } | Select-Object -First 1
 if (-not $nm) { throw 'Playwright not found. Set SAVEIT_NODE_MODULES to a node_modules folder that has playwright, or run: npm install playwright' }
 $env:NODE_PATH = $nm
+foreach ($name in 'ffmpeg','ffprobe') {
+  $bin = Get-Command "$name.exe" -ErrorAction SilentlyContinue
+  if ($bin -and !(Test-Path "Env:$name")) { Set-Item "Env:$name" $bin.Source }
+}
+if (!$env:SAVEIT_FFMPEG) { $env:SAVEIT_FFMPEG = $env:FFMPEG }
 if (-not $env:SAVEIT_BROWSER_PATH) {
   $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
   if ($chrome) { $env:SAVEIT_BROWSER_PATH = $chrome }
 }
 
+if (!$BrowserOnly) {
 # ---- runtime copy (never the installed program itself) ----
 $installed = Join-Path $env:LOCALAPPDATA 'Programs\Saveit'
 if ($Runtime -like "$installed*") { throw 'The test runtime must not be the installed Saveit.' }
@@ -57,6 +64,7 @@ if (Test-Path $appCopy) { Remove-Item -Recurse -Force $appCopy }
 Copy-Item -Recurse -Force (Join-Path $Repo 'app') $appCopy
 $Exe = Join-Path $Runtime 'Saveit.exe'
 $env:SAVEIT_ELECTRON_PATH = $Exe
+}
 
 # ---- what to run ----
 # kind: node | browser (url + evidence) | native (exe + evidence) | nativeApp (exe + app + evidence) | ocr (exe + evidence)
@@ -73,6 +81,8 @@ $T = @(
   @{ n='update-ui-tests';               k='browser';   areas='update' }
   @{ n='video-editor-tests';            k='browser';   areas='video' }
   @{ n='video-flow-tests';              k='browser';   areas='video' }
+  @{ n='library-recovery-tests';       k='browser';   areas='editor,library'; quick=1 }
+  @{ n='native-save-integrity';        k='native';    areas='library'; quick=1 }
   @{ n='library-video-save-tests';     k='browser';   areas='video,library'; quick=1 }
   @{ n='video-annotation-tests';        k='browser';   areas='video' }
   @{ n='video-timeline-controls';       k='browser';   areas='video' }
@@ -119,6 +129,7 @@ $T = @(
   @{ n='ocr-stress';                    k='ocr';       areas='grabtext'; stress=1 }
 )
 $sel = $T | Where-Object {
+  if ($BrowserOnly -and $_.k -ne 'browser') { return $false }
   $ar = $_.areas -split ','
   $inArea = (-not $Area.Count) -or ($ar -contains 'all') -or (@($ar | Where-Object { $Area -contains $_ }).Count -gt 0)
   if ($_.stress) { return $Stress -and $inArea }
@@ -163,7 +174,12 @@ foreach ($t in @($sel | Where-Object { $_.k -eq 'node' })) { Invoke-Test $t.n $t
 $br = @($sel | Where-Object { $_.k -eq 'browser' })
 if ($br.Count) {
   $h = Join-Path $Out 'harness'; & node (Join-Path $Repo 'tests\build-harness.js') $h | Out-Null
-  $port = 8990
+  $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+  $listener.Start()
+  $port = $listener.LocalEndpoint.Port
+  $listener.Stop()
+  $env:SAVEIT_QA_URL = "http://127.0.0.1:$port"
+  $env:SAVEIT_PITCH_OUT = Join-Path $Out 'ev\audio-pitch-tests'
   $srv = Start-Process -FilePath 'node' -ArgumentList '"tests\serve.js"', ('"' + $h + '"'), $port -WorkingDirectory $Repo -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $Out 'serve.log') -RedirectStandardError (Join-Path $Out 'serve.err')
   Start-Sleep -Milliseconds 1500
   try {
@@ -197,7 +213,23 @@ foreach ($t in @($sel | Where-Object { $_.k -in 'native', 'nativeApp', 'nativeOc
   $file = 'tests\' + $t.n + '.cjs'; $ev = Join-Path $Out ('n-' + $t.n)
   switch ($t.k) {
     'native'    { Invoke-Test $t.n @($file, $Exe, $ev) 900 }
-    'nativeApp' { Invoke-Test $t.n @($file, $Exe, (Join-Path $Repo 'app'), $ev) 1200 }
+    'nativeApp' {
+      if ($t.n -eq 'native-audio115' -and !$env:SAVEIT_AUDIO115_FIXTURE) {
+        $fixture = Join-Path $Out 'ev\audio115-tests\reference-48000.wav'
+        if (Test-Path -LiteralPath $fixture) { $env:SAVEIT_AUDIO115_FIXTURE = $fixture }
+      }
+      if ($t.n -like 'native-video-*journey') {
+        # The journey suites instrument only a runtime inside their evidence workspace.
+        $local = Join-Path $Out 'journey-runtime'
+        if (!(Test-Path -LiteralPath $local)) { Copy-Item -LiteralPath $Runtime -Destination $local -Recurse }
+        Invoke-Test $t.n @($file, (Join-Path $local 'Saveit.exe'), (Join-Path $Repo 'app'), $ev) 1200
+      } else {
+        # Packaged Electron always loads resources/app. Use a fresh copy, without
+        # earlier suites' probes, and verify the actual loaded path in native tests.
+        Copy-Item -Path (Join-Path $Repo 'app\*') -Destination $appCopy -Recurse -Force
+        Invoke-Test $t.n @($file, $Exe, $appCopy, $ev) 1200
+      }
+    }
     'ocr'       { if ($t.n -eq 'ocr-bench' -and $benchDone) { continue } Invoke-Test $t.n @($file, $Exe, $ev) $(if ($t.n -eq 'ocr-stress') { 3600 } else { 1800 }); if ($t.n -eq 'ocr-bench') { $benchDone = $true } }
     'nativeOcr' {
       if (-not $benchDone) { Invoke-Test 'ocr-bench' @('tests\ocr-bench.cjs', $Exe, $benchEv) 1800; $benchDone = $true }

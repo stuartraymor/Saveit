@@ -4,6 +4,7 @@ const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
 const fs = require('fs');
+const {exportFile} = require('./export-file');
 
 // SAVEIT_REVIEW_DATA points the regression suites at an isolated test profile; normal runs use the real library.
 if (process.env.SAVEIT_REVIEW_DATA) app.setPath('userData', process.env.SAVEIT_REVIEW_DATA);
@@ -35,7 +36,7 @@ function restoreWorkflowKeys(){for(const key of workflowKeys)globalShortcut.unre
 ipcMain.handle('workflow-config',e=>{mainSender33(e);return{presets:workflowConfig.presets,lastRegion}});
 ipcMain.handle('workflow-save',async(e,list)=>{mainSender33(e);if(!Array.isArray(list)||list.length>100||!list.every(p=>typeof p.id==='string'&&typeof p.name==='string'&&p.name.length<=150&&['region','window','screen'].includes(p.area)&&(!p.hotkey||typeof p.hotkey==='string'&&p.hotkey.length<=100)&&(!p.folder||workflowConfig.folders.includes(p.folder))))throw Error('Invalid preset settings');workflowConfig.presets=list;await saveWorkflowConfig();return restoreWorkflowKeys()});
 ipcMain.handle('workflow-folder',async e=>{mainSender33(e);const r=await dialog.showOpenDialog(win,{title:'Choose automatic capture save folder',properties:['openDirectory','createDirectory']});if(r.canceled||!r.filePaths[0])return null;const folder=path.resolve(r.filePaths[0]);if(!workflowConfig.folders.includes(folder))workflowConfig.folders.push(folder);await saveWorkflowConfig();return folder});
-ipcMain.handle('workflow-file',async(e,folder,name,data)=>{mainSender33(e);if(!workflowConfig.folders.includes(folder))throw Error('Choose this save folder in Workflows first.');const safe=path.basename(String(name)).replace(/[<>:"/\\|?*\x00-\x1f]/g,'-');if(!safe||!safe.endsWith('.png'))throw Error('Expected a PNG filename');const parsed=path.parse(safe);let out=path.join(folder,safe),i=2;while(fs.existsSync(out))out=path.join(folder,parsed.name+'-'+i+++parsed.ext);await fs.promises.writeFile(out,Buffer.from(data),{flag:'wx'});return out});
+ipcMain.handle('workflow-file',async(e,folder,name,data)=>{mainSender33(e);if(!workflowConfig.folders.includes(folder))throw Error('Choose this save folder in Workflows first.');const safe=path.basename(String(name)).replace(/[<>:"/\\|?*\x00-\x1f]/g,'-');if(!safe||!safe.endsWith('.png'))throw Error('Expected a PNG filename');return exportFile(path.join(folder,safe),data,{unique:true})});
 // 10.1.2: Grab Text output. Words far apart in one row are separated by a tab (a table cell, a label next to its value).
 // 10.3.12: cols = column edges found by ocrColumns; a smaller gap in front of a word that starts at a column edge is a cell break too.
 function ocrJoinRow35(w, cols = []) { const hs = w.map(a => a.rect.h).sort((a, b) => a - b), med = hs[Math.floor(hs.length / 2)], limit = Math.max(14, 1.5 * med); let t = ''; w.forEach((a, i) => { if (i) { const gap = a.rect.x - (w[i - 1].rect.x + w[i - 1].rect.w); t += gap > limit || (gap > .5 * med && cols.some(x => Math.abs(x - a.rect.x) <= Math.max(3, med * .4))) ? '\t' : ' '; } t += a.text; }); return t; }
@@ -881,17 +882,18 @@ ipcMain.on('steps-cmd', (e, c) => {
 
 // ---------- PDF export ----------
 ipcMain.handle('print-pdf', async (e, html, name, asBuffer) => {
-  const tmp = path.join(os.tmpdir(), 'saveit-' + Date.now() + '.html');
-  fs.writeFileSync(tmp, html, 'utf8');
+  mainSender33(e);
+  const tmp = path.join(os.tmpdir(), 'saveit-' + require('node:crypto').randomUUID() + '.html');
   const pw = new BrowserWindow({ show: false, webPreferences: { offscreen: false } });
   try {
+    await fs.promises.writeFile(tmp, html, {flag:'wx'});
     await pw.loadFile(tmp);
     await sleep(300);
     const pdf = await pw.webContents.printToPDF({ pageSize: 'Letter', printBackground: true, preferCSSPageSize: true });
     if (asBuffer) return pdf; // 10.0.9: Library Save builds the file itself
     const fp = await pickExport(name, ['pdf']);
     if (!fp) return null;
-    fs.writeFileSync(fp, pdf);
+    await exportFile(fp, pdf);
     return fp;
   } finally { pw.destroy(); try { fs.unlinkSync(tmp); } catch (_) { } }
 });
@@ -933,10 +935,11 @@ ipcMain.handle('save-pick', async (e, name, exts) => {
   return pickExport(name + '.' + exts[0], exts);
 });
 ipcMain.handle('save', async (e, name, buf, target) => {
+  mainSender33(e);
   const ext = (name.split('.').pop() || 'png').toLowerCase();
   const fp = target || await pickExport(name, [ext]);
   if (!fp) return null;
-  await fs.promises.writeFile(fp, Buffer.from(buf));
+  await exportFile(fp, buf);
   await rememberExport(fp, ext);
   return fp;
 });
@@ -945,9 +948,13 @@ ipcMain.handle('save', async (e, name, buf, target) => {
 ipcMain.handle('reveal-file', (e, p) => { mainSender33(e); if (typeof p === 'string' && path.isAbsolute(p) && fs.existsSync(p)) shell.showItemInFolder(p); });
 
 ipcMain.handle('save-many', async (e, files) => {
-  const r = await dialog.showOpenDialog(win, { title: 'Choose an export folder', defaultPath: path.dirname(await exportPath('capture', 'batch')), properties: ['openDirectory', 'createDirectory'] });
+  mainSender33(e);
+  const imagesOnly = files.length && files.every(f => /\.(png|jpe?g|webp|bmp)$/i.test(f.name));
+  const folder = workflowConfig.exportFolders?.batch;
+  const defaultPath = folder && fs.existsSync(folder) ? folder : app.getPath(imagesOnly ? 'pictures' : 'documents');
+  const r = await dialog.showOpenDialog(win, { title: 'Choose an export folder', defaultPath, properties: ['openDirectory', 'createDirectory'] });
   if (r.canceled || !r.filePaths[0]) return null;
-  for (const f of files) await fs.promises.writeFile(path.join(r.filePaths[0], path.basename(f.name)), Buffer.from(f.data));
+  for (const f of files) await exportFile(path.join(r.filePaths[0], path.basename(f.name)), f.data, {unique:true});
   await rememberExport(path.join(r.filePaths[0], 'capture'), 'batch');
   return r.filePaths[0];
 });

@@ -36,7 +36,7 @@ $desktop   = Join-Path $deskDir 'Saveit.lnk'
 
 if (-not $FromSetup) {
   Write-Host ''
-  Write-Host "  Saveit Setup  (version 10.5.5)" -ForegroundColor Cyan
+  Write-Host "  Saveit Setup  (version 10.5.6)" -ForegroundColor Cyan
   Write-Host ''
 }
 if (-not (Test-Path (Join-Path $PSScriptRoot 'app\main.js'))) {
@@ -91,35 +91,53 @@ if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $runtimeHash) {
 
 # 2. Install
 Step 76 'Installing...'
-if ($testRoot) {
-  Get-Process -Name 'Saveit' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
-} else {
-  Get-Process -Name 'Saveit','Capture Bench' -ErrorAction SilentlyContinue | Stop-Process -Force
-  # Remove the earlier version (Capture Bench). Saved captures are kept.
-  $old = Join-Path $env:LOCALAPPDATA 'Programs\Capture Bench'
-  if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }
-  Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Capture Bench.lnk') -Force -ErrorAction SilentlyContinue
-  Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Capture Bench.lnk') -Force -ErrorAction SilentlyContinue
-  Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptureBench' -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CaptureBench' -Force -ErrorAction SilentlyContinue
+# Unpack and check the new copy before disturbing a working installation.
+# Sibling directories allow a same-volume rename and a rollback if the swap fails.
+$runId = [guid]::NewGuid().ToString('N')
+$stage = "$dest.staging-$runId"
+$prior = "$dest.previous-$runId"
+try {
+  New-Item -ItemType Directory -Path $stage -Force | Out-Null
+  Step 80 'Unpacking Saveit...'
+  if ($FromSetup) { Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage) }
+  else { Expand-Archive -Path $zip -DestinationPath $stage -Force }
+  Remove-Item (Join-Path $stage 'resources\default_app.asar') -Force -ErrorAction SilentlyContinue
+  Rename-Item (Join-Path $stage 'electron.exe') 'Saveit.exe'
+  Get-ChildItem (Join-Path $stage 'locales') -Exclude 'en-US.pak' | Remove-Item -Force -ErrorAction SilentlyContinue
+  Step 90 'Adding Saveit...'
+  $appDir = Join-Path $stage 'resources\app'
+  New-Item -ItemType Directory -Path $appDir -Force | Out-Null
+  Copy-Item (Join-Path $PSScriptRoot 'app\*') $appDir -Recurse -Force
+  Copy-Item (Join-Path $PSScriptRoot 'app\icon.ico') (Join-Path $stage 'icon.ico') -Force
+  Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') $stage -Force
+  Copy-Item (Join-Path $PSScriptRoot 'Uninstall.cmd') $stage -Force
+  Copy-Item (Join-Path $PSScriptRoot 'Reinstall.cmd') $stage -Force
+  foreach ($relative in 'Saveit.exe','resources\app\main.js','resources\app\index.html','resources\app\package.json','resources\app\export-file.js') {
+    if (!(Test-Path -LiteralPath (Join-Path $stage $relative) -PathType Leaf)) { throw "Missing installation file $relative" }
+  }
+  if ($testRoot) {
+    Get-Process -Name 'Saveit' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
+  } else {
+    Get-Process -Name 'Saveit','Capture Bench' -ErrorAction SilentlyContinue | Stop-Process -Force
+    # Remove the earlier version (Capture Bench). Saved captures are kept.
+    $old = Join-Path $env:LOCALAPPDATA 'Programs\Capture Bench'
+    if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Capture Bench.lnk') -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Capture Bench.lnk') -Force -ErrorAction SilentlyContinue
+    Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptureBench' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CaptureBench' -Force -ErrorAction SilentlyContinue
+  }
+  Start-Sleep -Milliseconds 500
+  if (Test-Path -LiteralPath $dest) { [IO.Directory]::Move($dest, $prior) }
+  try { [IO.Directory]::Move($stage, $dest) }
+  catch {
+    if ((Test-Path -LiteralPath $prior) -and !(Test-Path -LiteralPath $dest)) { [IO.Directory]::Move($prior, $dest) }
+    throw
+  }
+} finally {
+  if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
 }
-Start-Sleep -Milliseconds 500
-if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
-New-Item -ItemType Directory -Path $dest -Force | Out-Null
-Step 80 'Unpacking Saveit...'
-if ($FromSetup) { Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest) }
-else { Expand-Archive -Path $zip -DestinationPath $dest -Force }
-Remove-Item (Join-Path $dest 'resources\default_app.asar') -Force -ErrorAction SilentlyContinue
-Rename-Item (Join-Path $dest 'electron.exe') 'Saveit.exe'
-Get-ChildItem (Join-Path $dest 'locales') -Exclude 'en-US.pak' | Remove-Item -Force -ErrorAction SilentlyContinue
-Step 90 'Adding Saveit...'
-$appDir = Join-Path $dest 'resources\app'
-New-Item -ItemType Directory -Path $appDir -Force | Out-Null
-Copy-Item (Join-Path $PSScriptRoot 'app\*') $appDir -Recurse -Force
-Copy-Item (Join-Path $PSScriptRoot 'app\icon.ico') $icon -Force
-Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') $dest -Force
-Copy-Item (Join-Path $PSScriptRoot 'Uninstall.cmd') $dest -Force
-Copy-Item (Join-Path $PSScriptRoot 'Reinstall.cmd') $dest -Force
+if (Test-Path -LiteralPath $prior) { Remove-Item -LiteralPath $prior -Recurse -Force -ErrorAction SilentlyContinue }
 
 # 3. Shortcuts
 Step 95 'Adding shortcuts...'
@@ -142,7 +160,7 @@ Step 98 'Finishing...'
 $key = "$regBase\Saveit"
 New-Item -Path $key -Force | Out-Null
 Set-ItemProperty $key DisplayName $app
-Set-ItemProperty $key DisplayVersion '10.5.5'
+Set-ItemProperty $key DisplayVersion '10.5.6'
 Set-ItemProperty $key Publisher 'Saveit'
 Set-ItemProperty $key DisplayIcon $icon
 Set-ItemProperty $key InstallLocation $dest
