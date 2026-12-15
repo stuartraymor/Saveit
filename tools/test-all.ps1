@@ -59,6 +59,10 @@ if (-not (Test-Path (Join-Path $Runtime 'Saveit.exe'))) {
   Write-Host "Making the test runtime copy in $Runtime ..."
   Copy-Item -Recurse -Force $installed $Runtime
 }
+$pin = (Get-Content -LiteralPath (Join-Path $Repo 'app\package.json') -Raw | ConvertFrom-Json).electronVersion
+if ((Get-Item -LiteralPath (Join-Path $Runtime 'Saveit.exe')).VersionInfo.ProductVersion -ne $pin) {
+  throw "Expected Electron $pin. Pass -Runtime with a matching disposable copy or use -FreshRuntime after installation."
+}
 $appCopy = Join-Path $Runtime 'resources\app'
 if (Test-Path $appCopy) { Remove-Item -Recurse -Force $appCopy }
 Copy-Item -Recurse -Force (Join-Path $Repo 'app') $appCopy

@@ -16,12 +16,21 @@ const test=async(name,fn,o={})=>{if(process.env.ONLY&&!new RegExp(process.env.ON
   catch(e){results.push({name,todo:o.todo||null,pass:false,error:e.stack});console.log(o.todo?'TODO-FAIL':'FAIL',tag+name,'-',e.message.split('\n')[0]);await page.screenshot({path:path.join(out,(o.todo?'todo-':'failure-')+results.length+'.png')})}finally{clearTimeout(timeout)}};
 try{
 await page.goto(process.argv[2]||'http://127.0.0.1:8944');await page.waitForFunction(()=>window.__T?.addVideo&&window.QA);
-// one recorded test clip, reused by every test (recording takes real time)
-await ev(async()=>{const v=await QA.video(3);window.vblob=v.blob;window.vmp4=v.mp4});
-// the same kind of clip as a WebM (VP9 + Opus), the way Saveit records
-await ev(async()=>{const w=640,h=360,c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d'),st=c.captureStream(30),ac=new AudioContext(),o=ac.createOscillator(),d=ac.createMediaStreamDestination();o.connect(d);o.start();st.addTrack(d.stream.getAudioTracks()[0]);
-  const mr=new MediaRecorder(st,{mimeType:'video/webm;codecs=vp9,opus'}),ch=[];mr.ondataavailable=e=>e.data.size&&ch.push(e.data);const t0=performance.now(),iv=setInterval(()=>{const t=(performance.now()-t0)/1000;g.fillStyle=`hsl(${t*60},60%,45%)`;g.fillRect(0,0,w,h);g.fillStyle='#fff';g.font='bold 60px Segoe UI';g.fillText(t.toFixed(1)+' s',40,120)},33);
-  mr.start(250);await QA.sleep(3000);mr.stop();await new Promise(r=>mr.onstop=r);clearInterval(iv);o.stop();ac.close();window.vwebm=new Blob(ch,{type:'video/webm'})});
+// Stable input for all editor checks. Measure live recordings separately in B1.
+const referenceFile=fmt=>path.join(__dirname,'fixtures','continuous-audio-source.'+fmt);
+// Transfer each clip as one string. Playwright serializes every element of a number array separately.
+await ev(({mp4,webm})=>{
+  const clip=(data,type)=>new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],{type});
+  window.vblob=clip(mp4,'video/mp4');
+  window.vwebm=clip(webm,'video/webm');
+  window.sources={mp4:vblob,webm:vwebm};
+  window.clipBase64=blob=>new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result.split(',')[1]);
+    reader.onerror=()=>reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+},{mp4:fs.readFileSync(referenceFile('mp4'),'base64'),webm:fs.readFileSync(referenceFile('webm'),'base64')});
 await ev(()=>{
   window.D=()=>__T.vid._ctl._dbg;window.P=()=>__T.vid._ctl.getProject();
   window.openV=async(setup,blob=vblob)=>{document.querySelectorAll('.modal').forEach(m=>m.remove());const it=__T.addVideo(blob,'VE test '+Date.now());if(blob.type.includes('mp4'))it.mp4=blob;else it.webm=blob;if(setup)setup(it);__T.openItem(it);
@@ -99,10 +108,11 @@ for(const [i,tool] of ['step','stamp'].entries())await test('New '+tool+' is sav
 });
 
 for(const fmt of ['mp4','webm'])await test('Timed annotation appears only inside its range in '+fmt+' export',async()=>{
- const base64=await ev(async fmt=>{await openV(null,vwebm);const o=__T.newShape('rect',40,40);Object.assign(o,{x2:180,y2:150,c:'#ff0000',fill:'#ff0000',w:10,t0:.5,t1:1.5});P().ovs.push(o);const blob=(await __T.vid._ctl.renderBlob(fmt))[fmt];return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=reject;r.readAsDataURL(blob)})},fmt);
+ // Place the red annotation on the green bar. The reference picture is already red at x=40.
+ const base64=await ev(async fmt=>{await openV(null,vwebm);const o=__T.newShape('rect',140,40);Object.assign(o,{x2:280,y2:150,c:'#ff0000',fill:'#ff0000',w:10,t0:.5,t1:1.5});P().ovs.push(o);const blob=(await __T.vid._ctl.renderBlob(fmt))[fmt];return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=reject;r.readAsDataURL(blob)})},fmt);
  const file=path.join(out,'timed-annotation.'+fmt);fs.writeFileSync(file,Buffer.from(base64,'base64'));
  const ffmpeg=FFPROBE&&path.join(path.dirname(FFPROBE),'ffmpeg.exe');assert.ok(ffmpeg&&fs.existsSync(ffmpeg),'ffmpeg is required for independent annotation checks');
- const colors=[.2,1,1.8].map(t=>{const rgb=execFileSync(ffmpeg,['-v','error','-ss',String(t),'-i',file,'-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],{maxBuffer:2e6});return [...rgb.subarray((80*640+40)*3,(80*640+40)*3+3)]});
+ const colors=[.2,1,1.8].map(t=>{const rgb=execFileSync(ffmpeg,['-v','error','-ss',String(t),'-i',file,'-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],{maxBuffer:2e6});return [...rgb.subarray((80*640+140)*3,(80*640+140)*3+3)]});
  const red=p=>p[0]>220&&p[1]<20&&p[2]<20;assert.equal(red(colors[0]),false,'annotation shown early '+JSON.stringify(colors));assert.equal(red(colors[1]),true,'annotation missing '+JSON.stringify(colors));assert.equal(red(colors[2]),false,'annotation shown late '+JSON.stringify(colors));return colors;
 });
 
@@ -141,21 +151,84 @@ await test('VU3 every editor field has a clear accessible name',async()=>{const 
   assert.deepEqual(r,[],'unclear names: '+r.join(', '));return r.length});
 
 // ---------- 10.1.9: frame-by-frame saving (B1 / V1) ----------
-const saveEdit=async(o)=>{const r=await ev(async o=>{await openV(null,o.src==='webm'?vwebm:vblob);if(o.cut){await D().eng.seek(1);D().act.setin();await D().eng.seek(2);D().act.setout();D().act.cut()}if(o.speed){const i=document.querySelector('[data-c="speed"]');D().select('clip',P().clips[0]);i.value=String(o.speed);i.dispatchEvent(new Event('change',{bubbles:true}))}
+await ev(()=>{
+  window.inspectTone=async (b,expectedEnd)=>{
+    const ac=new OfflineAudioContext(1,48000,48000),buf=await ac.decodeAudioData(await b.arrayBuffer()),d=buf.getChannelData(0),sr=buf.sampleRate,win=Math.round(sr*.02);
+    let last=d.length,gap=0,run=0;
+    while(last>0&&Math.abs(d[last-1])<.01)last--;
+    // Real recordings may contain a silent tail. Only their measured INPUT can set an earlier end.
+    const end=expectedEnd===undefined?buf.duration-.2:expectedEnd-.02;
+    for(let i=Math.round(sr*.1);i<Math.round(sr*end);i+=win){
+      let m=0;for(let j=i;j<i+win&&j<d.length;j++)m=Math.max(m,Math.abs(d[j]));
+      if(m<.01){run+=win/sr;gap=Math.max(gap,run)}else run=0;
+    }
+    const tone=QA.toneAnalysis(buf,.2,Math.max(.4,end));
+    return {audioSecs:+buf.duration.toFixed(3),lastTone:last/sr,longestSilence:+gap.toFixed(3),hz:Math.round(tone.hz)};
+  };
+});
+// Cache the promise, including failures, so both formats always test the same recording.
+const inputs={};
+const sourceInfo=(fmt,live=false)=>{
+  const src=live?'recorded-'+fmt:fmt;
+  return inputs[src]??=(async()=>{
+    const file=path.join(out,'source-'+src+'.'+fmt);
+    if(live){
+      const bytes=await ev(async ({src,fmt})=>{
+        const {blob}=await QA.video(3,640,360,fmt==='webm');
+        if(blob.type!=='video/'+fmt)throw Error('Recorder could not produce '+fmt);
+        sources[src]=blob;return clipBase64(blob);
+      },{src,fmt});
+      fs.writeFileSync(file,Buffer.from(bytes,'base64'));
+    }else fs.copyFileSync(referenceFile(fmt),file);
+    const info=await ev(async src=>{
+      const b=sources[src],v=document.createElement('video');v.src=URL.createObjectURL(b);
+      try{
+        await new Promise((resolve,reject)=>{v.onloadedmetadata=resolve;v.onerror=()=>reject(Error('Source metadata unavailable'))});
+        const duration=Number.isFinite(v.duration)?v.duration:await QA.duration(b);
+        return {duration,width:v.videoWidth,height:v.videoHeight,...await inspectTone(b)};
+      }finally{URL.revokeObjectURL(v.src)}
+    },src);
+    const source={...info,file,ffprobe:probe(file)};
+    fs.writeFileSync(file+'.json',JSON.stringify(source,null,2));
+    assert.deepEqual([info.width,info.height],[640,360],'Missing 640×360 video track. See '+file);
+    if(live&&Math.abs(info.duration-info.lastTone)>.2)console.warn('Source duration and tone end differ by '+(info.duration-info.lastTone).toFixed(3)+' s before editing. See '+file);
+    return source;
+  })();
+};
+const saveEdit=async(o)=>{
+  const r=await ev(async o=>{await openV(null,sources[o.src]);if(o.cut){await D().eng.seek(1);D().act.setin();await D().eng.seek(2);D().act.setout();D().act.cut()}if(o.speed){const i=document.querySelector('[data-c="speed"]');D().select('clip',P().clips[0]);i.value=String(o.speed);i.dispatchEvent(new Event('change',{bubbles:true}))}
     const stop=busy(o.load||0),t0=performance.now();let res;try{res=await __T.vid._ctl.renderBlob(o.fmt)}finally{stop()}const b=res[o.fmt],secs=(performance.now()-t0)/1000,want=__T.vid._ctl.duration();
     // sound: decoded back, checked for gaps and pitch
-    const ac=new OfflineAudioContext(1,48000,48000),buf=await ac.decodeAudioData(await b.arrayBuffer()),d=buf.getChannelData(0),sr=buf.sampleRate,win=Math.round(sr*.02);let gap=0,run=0;/* the last 0.2 s is skipped: MediaRecorder test recordings stop their sound a little before their picture */for(let i=Math.round(sr*.1);i<d.length-Math.round(sr*.2);i+=win){let m=0;for(let j=i;j<i+win&&j<d.length;j++)m=Math.max(m,Math.abs(d[j]));if(m<.01){run+=win/sr;gap=Math.max(gap,run)}else run=0}
-    const tone=QA.toneAnalysis(buf,.2,Math.max(.4,buf.duration-.2));
+    const sound=await inspectTone(b,o.expectedEnd);
     // the file plays and seeks
     const v=document.createElement('video');v.muted=true;v.src=URL.createObjectURL(b);await new Promise((r,j)=>{v.onloadedmetadata=r;v.onerror=()=>j(Error('saved file does not open'))});const sought=await new Promise(r=>{v.onseeked=()=>r(true);v.currentTime=want/2;setTimeout(()=>r(false),4000)});
-    const bytes=[...new Uint8Array(await b.arrayBuffer())];return{want,stats:D().eng.S.lastExport,secs:+secs.toFixed(2),audioSecs:+buf.duration.toFixed(3),longestSilence:+gap.toFixed(3),hz:Math.round(tone.hz),playerDuration:v.duration,sought,size:b.size,bytes}},o);
-  const file=path.join(out,'saved-'+(o.src||'mp4')+'-'+o.fmt+(o.load?'-load':'')+(o.speed?'-speed':'')+'.'+o.fmt);fs.writeFileSync(file,Buffer.from(r.bytes));delete r.bytes;r.file=file;r.ffprobe=probe(file);return r};
+    const playerDuration=v.duration;URL.revokeObjectURL(v.src);
+    return{want,stats:D().eng.S.lastExport,secs:+secs.toFixed(2),...sound,playerDuration,sought,size:b.size,bytes:await clipBase64(b)}},o);
+  const file=path.join(out,'saved-'+o.src+'-'+o.fmt+(o.load?'-load':'')+(o.speed?'-speed':'')+'.'+o.fmt);fs.writeFileSync(file,Buffer.from(r.bytes,'base64'));delete r.bytes;r.file=file;r.ffprobe=probe(file);return r};
 const checkSave=(r,fps=30)=>{assert.equal(r.stats.mode,'frames','used '+r.stats.mode+': '+r.stats.reason);const n=Math.round(r.want*fps);assert.equal(r.stats.frames,n);
   near(r.audioSecs,r.want,.08,'sound length');assert.ok(r.longestSilence<.03,'silence '+r.longestSilence+' s');assert.ok(r.sought,'saved file does not seek');near(r.playerDuration,r.want,.1,'player length');
   if(r.ffprobe){const v=r.ffprobe.streams.find(x=>x.codec_type==='video'),a=r.ffprobe.streams.find(x=>x.codec_type==='audio');assert.ok(a,'no audio stream');assert.equal(+v.nb_read_frames,n,'frames in file');near(+r.ffprobe.format.duration,r.want,.08,'file length')}};
+for(const src of ['mp4','webm']){
+  await test('B1 reference '+src.toUpperCase()+' has three seconds of continuous tone',async()=>{
+    const reference=await sourceInfo(src);near(reference.duration,3,.04);near(reference.lastTone,3,.04);
+    near(reference.hz,440,6);assert.ok(reference.longestSilence<.03);return reference;
+  });
+  for(const fmt of ['mp4','webm'])await test('B1 live '+src.toUpperCase()+' saved as '+fmt.toUpperCase()+' preserves the input tone and picture ending',async()=>{
+    const recorded=await sourceInfo(src,true);
+    assert.ok(recorded.lastTone>2.1,'input tone ended before the second clip');
+    near(recorded.hz,440,6);assert.ok(recorded.longestSilence<.03);
+    const r=await saveEdit({src:'recorded-'+src,fmt,cut:true,expectedEnd:recorded.lastTone-1});
+    checkSave(r);near(r.want,recorded.duration-1,.02,'picture length');near(r.hz,440,6,'pitch');
+    near(r.lastTone,recorded.lastTone-1,.05,'tone end');return {recorded,export:r};
+  });
+}
 for(const [src,fmt] of [['mp4','mp4'],['mp4','webm'],['webm','mp4'],['webm','webm']])
   await test('B1 an edited '+src.toUpperCase()+' saved as '+fmt.toUpperCase()+' keeps every frame and all of its sound',async()=>{const r=await saveEdit({src,fmt,cut:true});checkSave(r);near(r.hz,440,6,'pitch');return r});
 await test('B1 saving under CPU load still keeps every frame and all of its sound',async()=>{const r=await saveEdit({src:'webm',fmt:'mp4',cut:true,load:25});checkSave(r);return r});
+await test('B1 saving an MP4 under CPU load keeps every frame and the full tone',async()=>{
+  const r=await saveEdit({src:'mp4',fmt:'mp4',cut:true,load:25});checkSave(r);
+  near(r.lastTone,(await sourceInfo('mp4')).lastTone-1,.05,'tone end');near(r.hz,440,6,'pitch');return r;
+});
 await test('B1 a 2× clip saves at half length with the sound at its own pitch',async()=>{const r=await saveEdit({src:'webm',fmt:'mp4',speed:2});assert.ok(r.want>1.3&&r.want<1.7,'length '+r.want);checkSave(r);near(r.hz,440,10,'pitch at 2×');return r});
 await test('B18 Frame rate 60 makes a 60 fps file',async()=>{await ev(async()=>{await openV(null,vwebm);change('[data-r="ofps"]','60')});const r=await ev(async()=>{const o=await __T.vid._ctl.renderBlob('mp4');return{stats:D().eng.S.lastExport,need:__T.vid._ctl.needsRender(),fps:P().fps,want:__T.vid._ctl.duration()}});
   assert.equal(r.stats.fps,60);assert.equal(r.stats.frames,Math.round(r.want*60));assert.equal(r.fps,60);assert.ok(r.need,'a new frame rate alone is not rendered');return r});

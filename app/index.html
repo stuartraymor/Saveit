@@ -1030,23 +1030,35 @@ async function save(fmtArg){const it=S.cur;if(!it)return;commitText();let target
   if(S.cur!==it){toast('Save cancelled because the open item changed.');return}
   // 10.4.6: picking a .pptx name in the Save box wrote a PNG picture (or, for a guide, nothing) under that name
   if(fmt==='pptx'&&(it.kind==='image'||it.kind==='guide')){toast('Preparing the PowerPoint…',0);try{const b=await pptx33(it,true);if(!b)return;await write(b,nameFor('pptx'))}catch(e){actionError(e)}return}
-  if(it.kind==='video'){if(fmt==='gif'){if(vid&&vid._ctl)vid._ctl.saveGif();return}const ctl97=vid&&vid._ctl;if(ctl97&&((ctl97.needsRender&&ctl97.needsRender())||(fmt==='mp4'&&VEdit.needsMp4Render(it)))){const len=ctl97.duration?ctl97.duration():0,lenT=len?' ('+Math.floor(len/60)+':'+String((len%60).toFixed(1)).padStart(4,'0')+')':'';
+  if(it.kind==='video'){
+    const ctl97=vid?._ctl;
+    if(!ctl97){toast('Wait for the video to open before saving.');return}
+    try{await ctl97.whenReady?.()}catch(e){actionError(e);return}
+    if(S.cur!==it||vid?._ctl!==ctl97){toast('Save cancelled because the open item changed.');return}
+    if(fmt==='gif')return ctl97.saveGif();
+    if(((ctl97.needsRender&&ctl97.needsRender())||(fmt==='mp4'&&VEdit.needsMp4Render(it)))){const len=ctl97.duration?ctl97.duration():0,lenT=len?' ('+Math.floor(len/60)+':'+String((len%60).toFixed(1)).padStart(4,'0')+')':'';
     toast('Saving your edited video'+lenT+'… Cancel is in Export.',9000);
-    (async()=>{try{const o=await ctl97.renderBlob(fmt==='mp4'?'mp4':'webm');if(!o){toast('Save cancelled. Nothing was written.',5000);return}const b2=fmt==='mp4'?o.mp4:o.webm;if(!b2){toast(fmt==='mp4'?'MP4 could not be made here. Choose WebM.':'WebM could not be made here. Choose MP4.',6000);return}write(b2,nameFor(fmt),'Saved the edited video'+lenT+' to')}catch(e){toast('Could not save: '+(e.message||e),6000)}})();return}
-  let b=fmt==='mp4'?it.mp4:it.webm;if(b&&fmt!=='mp4'&&window.WebmFix)b=await WebmFix.ensure(b);if(!b){toast(fmt==='mp4'?'This recording was made without MP4. Choose WebM, or record again in this version to get both.':'This recording only has MP4. Choose MP4.',6000);return}write(b,nameFor(fmt));return}
+    try{const o=await ctl97.renderBlob(fmt==='mp4'?'mp4':'webm');if(!o){toast('Save cancelled. Nothing was written.',5000);return}const b2=fmt==='mp4'?o.mp4:o.webm;if(!b2){toast(fmt==='mp4'?'MP4 could not be made here. Choose WebM.':'WebM could not be made here. Choose MP4.',6000);return}await write(b2,nameFor(fmt),'Saved the edited video'+lenT+' to')}catch(e){toast('Could not save: '+(e.message||e),6000)}return}
+  let b=fmt==='mp4'?it.mp4:it.webm;if(b&&fmt!=='mp4'&&window.WebmFix)b=await WebmFix.ensure(b);if(!b){toast(fmt==='mp4'?'This recording was made without MP4. Choose WebM, or record again in this version to get both.':'This recording only has MP4. Choose MP4.',6000);return}return write(b,nameFor(fmt))}
   if(it.kind==='audio'){const af=fmt==='mp3'||fmt==='m4a'?fmt:'wav';toast(af==='m4a'?'Making the M4A…':af==='mp3'?'Making the MP3…':'Mixing the audio…',af==='m4a'?9000:3000);try{const b=await AEdit.renderAs(it,af);await write(b,nameFor(af),'Saved the audio ('+AEdit.fmt(it.dur||0)+') to')}catch(e){toast('Could not save the audio: '+(e.message||e),6000)}return}
   if(fmt==='saveit')return saveSaveit(it,write);
   if(it.kind==='guide'){if(target){const blob=await blobFor(it,fmt);if(blob)return write(blob,nameFor(fmt));return}if(fmt==='docx')return exportDocx(it);if(fmt==='pdf'){return exportPdf(it)}if(fmt==='jpg')return exportGuideJpg(it);if(fmt==='png'){const pc=renderPageCanvas(it,2);pc.canvas.toBlob(b=>write(b,safeName(it.title)+'.png'),'image/png');return}return}
   const c=exportCanvas();
-  if(fmt==='jpg'){const j=document.createElement('canvas');j.width=c.width;j.height=c.height;const g=j.getContext('2d');g.fillStyle='#ffffff';g.fillRect(0,0,j.width,j.height);g.drawImage(c,0,0);j.toBlob(b=>write(b,nameFor('jpg')),'image/jpeg',saveQuality);return}
-  if(fmt==='webp'){c.toBlob(b=>write(b,nameFor('webp')),'image/webp',saveQuality);return}
+  // Complete the write (including remembering the selected path) before resolving Save.
+  const writeImage=async(canvas,ext)=>{
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,ext==='jpg'?'image/jpeg':'image/'+ext,saveQuality));
+    if(!blob){toast('Could not save the image.');return}
+    return write(blob,nameFor(ext));
+  };
+  if(fmt==='jpg'){const j=document.createElement('canvas');j.width=c.width;j.height=c.height;const g=j.getContext('2d');g.fillStyle='#ffffff';g.fillRect(0,0,j.width,j.height);g.drawImage(c,0,0);return writeImage(j,'jpg')}
+  if(fmt==='webp')return writeImage(c,'webp');
   if(fmt==='bmp')return write(bmpBlob(c),nameFor('bmp'));
   if(fmt==='ico')return write(await icoBlob(c),nameFor('ico'));
   if(fmt==='svg'){const u=c.toDataURL('image/png');return write(new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${c.width}" height="${c.height}" viewBox="0 0 ${c.width} ${c.height}"><image width="${c.width}" height="${c.height}" xlink:href="${u}" href="${u}"/></svg>`],{type:'image/svg+xml'}),nameFor('svg'))}
   if(fmt==='html'){const u=c.toDataURL('image/png');return write(new Blob([`<!doctype html><html><head><meta charset="utf-8"><title>${escH(it.name||'Capture')}</title></head><body style="margin:0;background:#1b1d1f;display:grid;place-items:center;min-height:100vh"><img alt="${escH(it.name||'Capture')}" src="${u}" style="max-width:100%;height:auto"></body></html>`],{type:'text/html'}),nameFor('html'))}
   if(fmt==='pdf')return pdfFromImages([c],it.name,nameFor('pdf'),true,write);
   if(fmt==='docx'){const png=new Uint8Array(await (await new Promise(r=>c.toBlob(r,'image/png'))).arrayBuffer());return write(buildDocx(it.name,'',[{png,w:c.width,h:c.height}]),nameFor('docx'))}
-  c.toBlob(b=>write(b,nameFor('png')),'image/png')}
+  return writeImage(c,'png')}
 function saveAs(){const it=S.cur;if(!it){toast('Open something first.');return}if($('#saveAsModal'))return;
   const k=it.kind==='image'&&it.guide?'image':it.kind,list=FORMATS[k]||FORMATS.image,m=document.createElement('div');m.className='modal';m.id='saveAsModal';
   const cur=lastFmt[k]||list[0][0];
@@ -1162,14 +1174,24 @@ async function compose(stream,rect,displayW,cam,displayH,playing){if(!rect&&!cam
     r.ondataavailable=ev=>ev.data.size&&ch.push(ev.data);out._camRec={r,o:{...cam.o},done:new Promise(res=>r.onstop=()=>res(new Blob(ch,{type:'video/webm'})))}}}
   return{recStream:out,cleanup:()=>{clearInterval(iv);v.srcObject=null;if(cam){cam.stream.getTracks().forEach(t=>t.stop());cam.video.srcObject=null}}}}
 async function autoCam(){const o=camSettings();try{const {stream,fellBack}=await DEVICES.open('cam',devPick.cam,{width:{ideal:1280},height:{ideal:720}});if(fellBack)toast('The chosen webcam was not found, so the default webcam is used.',5000);const vEl=document.createElement('video');vEl.muted=true;vEl.playsInline=true;vEl.srcObject=stream;await vEl.play();return{stream,video:vEl,o}}catch(e){toast(e.message+' Recording without the webcam.',7000);return null}}
+// On a cold Chromium process, video encoder discovery can outlast a short take.
+ // Begin discovery during source selection. This only queries capabilities, without
+ // opening devices or recording frames. MediaRecorder still chooses its own encoder.
+let videoEncoderProbe;
+function prepareVideoEncoders(){
+  if(!window.VideoEncoder?.isConfigSupported)return Promise.resolve();
+  return videoEncoderProbe??=Promise.allSettled(['vp09.00.10.08','avc1.42001e'].map(async codec=>
+    VideoEncoder.isConfigSupported({codec,width:640,height:360,bitrate:2000000,framerate:30,hardwareAcceleration:'prefer-hardware'})));
+}
 async function startRec(pre){
+  prepareVideoEncoders();
   if(window.bench)return startRecDesktop(pre);
   let cam=null;if($('#camOn').checked){const r=await camSetup();if(!r)return;cam=r.cam}
   let stream;try{stream=await getStream(true)}catch(e){if(cam)cam.stream.getTracks().forEach(t=>t.stop());if(userCancel(e))return;blockedMsg();return}
   await countdown(+$('#delay').value);
   if($('#area').value==='region')toast('Region recording works in the desktop app. Recording the whole share instead.');
   const {recStream,cleanup}=await compose(stream,null,0,cam);
-  beginRecording(stream,recStream,cleanup,null);
+  await beginRecording(stream,recStream,cleanup,null);
 }
 let fromWidget=false;
 let recStarting=false;
@@ -1194,9 +1216,31 @@ async function startRecDesktop0(pre){
   // 9.8: the recording bar names what is recorded and its real pixel size (the size the saved video will have)
   const mode98=r?'Region':({window:'Window',screen:'Full screen',region:'Region'}[$('#area').value]||'Screen'),ts98=(recStream.getVideoTracks()[0]?.getSettings?.()||{}),src98=frameSize;
   const w98=(recStream===stream?frameSize.width:ts98.width)||(r?Math.round(r.w*(window.devicePixelRatio||1)):src98.width),h98=(recStream===stream?frameSize.height:ts98.height)||(r?Math.round(r.h*(window.devicePixelRatio||1)):src98.height),size98=mode98+(w98&&h98?' · '+(w98&~1)+' × '+(h98&~1)+' px':'');
-  beginRecording(stream,recStream,cleanup,screenRect||{display:prep.display},{cam:cam?{o:cam.o}:null,cursor:$('#cursorOn').checked,mic:$('#mic').checked,sys,size:size98});
+  await beginRecording(stream,recStream,cleanup,screenRect||{display:prep.display},{cam:cam?{o:cam.o}:null,cursor:$('#cursorOn').checked,mic:$('#mic').checked,sys,size:size98});
+}
+// A canvas capture track can be live before the compositor delivers its first frame.
+// Starting the timer then can produce an audio-only file for a short recording.
+async function waitRecordingFrame(stream){
+  const v=document.createElement('video');v.muted=true;v.playsInline=true;v.srcObject=stream;
+  let timer;
+  try{
+    await Promise.race([v.play(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('No frame')),15000)})]);
+    if(!v.videoWidth||!v.videoHeight||v.readyState<2)throw Error('No video');
+  }finally{clearTimeout(timer);v.srcObject=null}
 }
 async function beginRecording(stream,recStream,cleanup,uiInfo,uiExtra){
+  // The desktop picker already played the original display stream. A second player
+  // on a static desktop might receive nothing until the next screen change.
+  let timer;
+  try{
+    await Promise.race([prepareVideoEncoders(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Video encoder timeout')),15000)})]);
+    if(!uiInfo||recStream!==stream)await waitRecordingFrame(recStream);
+    if(!stream.getVideoTracks().some(t=>t.readyState==='live'))throw Error('Capture stopped');
+  }catch(e){
+    videoEncoderProbe=null;
+    cleanup?.();for(const t of new Set([...stream.getTracks(),...recStream.getTracks()]))t.stop();
+    window.bench?.recUI(false);toast('Video was not ready. Recording did not start. Try again.',7000);return;
+  }finally{clearTimeout(timer)}
   if($('#mic')?.checked){try{const {stream:m,fellBack}=await DEVICES.open('mic',devPick.mic);if(fellBack)toast('The chosen microphone was not found, so the default microphone is used.',5000);m.getAudioTracks().forEach(t=>recStream.addTrack(t))}catch(e){toast(e.message+' Recording without the microphone.',7000)}}
   // one audio track mixes best; if several, mix them
   const aud=recStream.getAudioTracks();
@@ -1952,7 +1996,7 @@ function flatCanvas(it){const c=canvasFrom(it.base),g=c.getContext('2d');it.shap
 function flatHead(title){const n=S.cur?.kind==='image'?S.cur.shapes.length:0;return`<div class="row"><h3 style="flex:1;margin:0">${title}</h3><button class="btn" data-flattool style="font-size:11px;padding:3px 8px" title="Flatten every annotation and picture into the image, so ${title} works through all of them. Ctrl+Z restores them." ${n?'':'disabled'}>Flatten</button></div>`}
 document.addEventListener('click',async e=>{const b=e.target.closest?.('[data-flattool]');if(!b||b.disabled)return;const it=S.cur,tool=S.tool;b.disabled=true;try{await flattenImage();if(S.cur===it){S.tool=tool;renderProps();render();toast('Flattened. The tool now works through everything. Ctrl+Z restores the layers.')}}catch(err){actionError(err);renderProps()}});
 async function flattenImage(){const it=S.cur;if(it?.kind!=='image'||!it.shapes.length)return;commitText();await readyShapes(it.shapes);if(S.cur!==it)return;const c=flatCanvas(it);snap();it.base=c;it.shapes=[];finishEdit();toast('Annotations flattened. Ctrl+Z restores editable objects.')}
-async function transformImage(kind){const it=S.cur;if(it?.kind!=='image')return;commitText();await readyShapes(it.shapes);const src=flatCanvas(it),w=src.width,h=src.height,c=document.createElement('canvas');c.width=/^(left|right)$/.test(kind)?h:w;c.height=/^(left|right)$/.test(kind)?w:h;const g=c.getContext('2d');
+async function transformImage(kind){const it=S.cur,ticket=openRequest;if(it?.kind!=='image')return;commitText();await readyShapes(it.shapes);if(it!==S.cur||ticket!==openRequest)return;const src=flatCanvas(it),w=src.width,h=src.height,c=document.createElement('canvas');c.width=/^(left|right)$/.test(kind)?h:w;c.height=/^(left|right)$/.test(kind)?w:h;const g=c.getContext('2d');
   if(kind==='right'){g.translate(h,0);g.rotate(Math.PI/2)}else if(kind==='left'){g.translate(0,w);g.rotate(-Math.PI/2)}else if(kind==='horizontal'){g.translate(w,0);g.scale(-1,1)}else if(kind==='vertical'){g.translate(0,h);g.scale(1,-1)}else if(kind==='half'){g.translate(w,h);g.rotate(Math.PI)}else return;
   g.drawImage(src,0,0);snap();it.base=c;it.shapes=[];finishEdit();toast('Image transformed; annotations are now pixels. Ctrl+Z restores them.',5000)
 }
@@ -2865,7 +2909,10 @@ window.imageTabDown9=function(e,x,y){const it=S.cur;
 const isRot=k=>k==='left'||k==='right';
 async function picXform9(s,kind){const im=imgFor(s.src);await readyShapes([s]);const w=im.naturalWidth,h=im.naturalHeight,c=document.createElement('canvas');c.width=isRot(kind)?h:w;c.height=isRot(kind)?w:h;const g=c.getContext('2d');
   if(kind==='right'){g.translate(h,0);g.rotate(Math.PI/2)}else if(kind==='left'){g.translate(0,w);g.rotate(-Math.PI/2)}else if(kind==='horizontal'){g.translate(w,0);g.scale(-1,1)}else{g.translate(0,h);g.scale(1,-1)}
-  g.drawImage(im,0,0);/* 10.4.5: encode in the background so the window does not freeze on big pictures */const u=await new Promise((res,rej)=>c.toBlob(b=>{if(!b){res(c.toDataURL('image/png'));return}const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>rej(r.error);r.readAsDataURL(b)},'image/png'));await readyShapes([{t:'img',src:u}]);s.src=u}
+  g.drawImage(im,0,0);
+  // Avoid the browser's idle encoder queue for small layers. Keep large PNGs off the UI thread.
+  const u=w*h<=65536?c.toDataURL('image/png'):await new Promise((res,rej)=>c.toBlob(b=>{if(!b){res(c.toDataURL('image/png'));return}const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>rej(r.error);r.readAsDataURL(b)},'image/png'));
+  await readyShapes([{t:'img',src:u}]);s.src=u}
 function around9(kind,cx,cy){return kind==='right'?(x,y)=>[cx-(y-cy),cy+(x-cx)]:kind==='left'?(x,y)=>[cx+(y-cy),cy-(x-cx)]:kind==='horizontal'?(x,y)=>[2*cx-x,y]:(x,y)=>[x,2*cy-y]}
 async function xformShape9(s,f,kind){
   if(rotated103(s)&&!ROT9.includes(s.t)){const P=pivot103(s),[nx,ny]=f(P.x,P.y);
@@ -2879,21 +2926,36 @@ async function xformShape9(s,f,kind){
   if(BOXY.includes(s.t)){const r=norm(s);s.x1=r.x;s.y1=r.y;s.x2=r.x+r.w;s.y2=r.y+r.h}
   if(s.t==='img')await picXform9(s,kind)}
 const transformImage0=transformImage;
-transformImage=async function(kind){const it=S.cur;if(it?.kind!=='image')return;commitText();await readyShapes(it.shapes);
-  let sel=expand9(selectedShapes());
-  if(!sel.length&&S.tool==='image'&&S.rzTarget!=null){const t=it.shapes.find(q=>q.id===S.rzTarget);if(t)sel=expand9([t])}
-  if(sel.length){snap();const units=[],seen=new Map();for(const s of sel){if(s.groupId!=null){if(!seen.has(s.groupId)){const u=[];seen.set(s.groupId,u);units.push(u)}seen.get(s.groupId).push(s)}else units.push([s])}
+async function applyImageTransform(kind,it,ticket,sel){
+  if(S.cur!==it||ticket!==openRequest)return;
+  // snap replaces redo, while undo/redo replace the shapes array. Discard work superseded by another edit.
+  const {base,shapes,redo}=it,valid=()=>S.cur===it&&ticket===openRequest&&it.base===base&&it.shapes===shapes&&it.redo===redo;
+  if(sel.length){const live=new Set(shapes);if(sel.some(s=>!live.has(s)))return}
+  const ns=cloneShapes(sel.length?sel:shapes);
+  await readyShapes(ns);if(!valid())return;
+  if(sel.length){const units=[],seen=new Map();for(const s of ns){if(s.groupId!=null){if(!seen.has(s.groupId)){const u=[];seen.set(s.groupId,u);units.push(u)}seen.get(s.groupId).push(s)}else units.push([s])}
     for(const u of units){const bs=u.map(bbox),x0=Math.min(...bs.map(b=>b.x)),y0=Math.min(...bs.map(b=>b.y)),x1=Math.max(...bs.map(b=>b.x+b.w)),y1=Math.max(...bs.map(b=>b.y+b.h)),f=around9(kind,(x0+x1)/2,(y0+y1)/2);for(const s of u)await xformShape9(s,f,kind)}
+    if(!valid())return;
+    snap();sel.forEach((s,i)=>Object.assign(s,ns[i]));
     S.rz=null;render();renderProps();changed();return}
   const src=it.base,W=src.width,H=src.height,c=document.createElement('canvas');c.width=isRot(kind)?H:W;c.height=isRot(kind)?W:H;if(src._blank)c._blank=true;const g=c.getContext('2d');
   if(kind==='right'){g.translate(H,0);g.rotate(Math.PI/2)}else if(kind==='left'){g.translate(0,W);g.rotate(-Math.PI/2)}else if(kind==='horizontal'){g.translate(W,0);g.scale(-1,1)}else if(kind==='vertical'){g.translate(0,H);g.scale(1,-1)}else if(kind==='half'){return transformImage0(kind)}else return;
   g.drawImage(src,0,0);
   const f=kind==='right'?(x,y)=>[H-y,x]:kind==='left'?(x,y)=>[y,W-x]:kind==='horizontal'?(x,y)=>[W-x,y]:(x,y)=>[x,H-y];
   /* 10.4.5: turn copies of the marks and layers first, then swap everything in at once (no half-turned picture on screen) */
-  const ns=it.shapes.map(clone);for(const s of ns)await xformShape9(s,f,kind);
+  for(const s of ns)await xformShape9(s,f,kind);
+  if(!valid())return;
   snap();it.shapes=ns;it.base=c;finishEdit()};
-/* 10.4.5: rotate/flip run one after another, so quick clicks can't mix two of them up */
-{const tx105=transformImage;let q105=Promise.resolve();transformImage=function(kind){const r=q105.then(()=>tx105(kind));q105=r.catch(()=>{});return r}}
+// Bind the target at click time. Serialize edits within a capture, but never block a newly opened one.
+{let ticket=-1,tail;
+ transformImage=async function(kind){
+  const it=S.cur,request=openRequest;if(it?.kind!=='image')return;commitText();
+  let sel=expand9(selectedShapes());
+  if(!sel.length&&S.tool==='image'&&S.rzTarget!=null){const t=it.shapes.find(q=>q.id===S.rzTarget);if(t)sel=expand9([t])}
+  if(ticket!==request){ticket=request;tail=Promise.resolve()}
+  const job=tail.then(()=>applyImageTransform(kind,it,request,sel));
+  tail=job.catch(()=>{});return job
+ }}
 rotate=()=>transformImage('right');
 
 // opening the Image tab keeps what was selected, so Rotate and Flip act on it

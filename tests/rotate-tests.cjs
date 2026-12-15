@@ -105,9 +105,9 @@ const {chromium}=require('playwright'),assert=require('assert/strict');
   await fresh('rect',{x2:500,y2:300});await ev(()=>{sh.locked9=true;__T.render()});const h=await handle('rot'),p=await pivot();await dragTo(h,toward(p,60));near(await rot(),0,.01)});
  // ---- pictures (10.0.8)
  // a picture object that is red on its left half and blue on its right half
- const freshPic=async(props={})=>{sh_id=await ev(async props=>{document.querySelectorAll('.modal').forEach(m=>m.remove());const T=__T,it=T.addImage(QA.canvas(1000,600,'#ffffff'),'pic rot',{flat:true});T.openItem(it);T.S.zoom=.8;T.setTool('select');
-   const c=document.createElement('canvas');c.width=200;c.height=100;const g=c.getContext('2d');g.fillStyle='#ff0000';g.fillRect(0,0,100,100);g.fillStyle='#0000ff';g.fillRect(100,0,100,100);
-   const s=T.newShape('img',300,200);Object.assign(s,{x2:500,y2:300,src:c.toDataURL('image/png'),op:1,sh:false,c:'#000',w:1},props);const im=new Image();im.src=s.src;await im.decode();it.shapes.push(s);T.S.sel=s;T.render();await new Promise(r=>setTimeout(r,150));T.render();window.sh=s;window.it0=it;return s.id},props);return sh_id};
+ const freshPic=async(props={},width=200)=>{sh_id=await ev(async ({props,width})=>{document.querySelectorAll('.modal').forEach(m=>m.remove());const T=__T,it=T.addImage(QA.canvas(1000,600,'#ffffff'),'pic rot',{flat:true});T.openItem(it);T.S.zoom=.8;T.setTool('select');
+   const c=document.createElement('canvas');c.width=width;c.height=width/2;const g=c.getContext('2d');g.scale(width/200,width/200);g.fillStyle='#ff0000';g.fillRect(0,0,100,100);g.fillStyle='#0000ff';g.fillRect(100,0,100,100);
+   const s=T.newShape('img',300,200);Object.assign(s,{x2:500,y2:300,src:c.toDataURL('image/png'),op:1,sh:false,c:'#000',w:1},props);const im=new Image();im.src=s.src;await im.decode();it.shapes.push(s);T.S.sel=s;T.render();await new Promise(r=>setTimeout(r,150));T.render();window.sh=s;window.it0=it;return s.id},{props,width});return sh_id};
  const px=(x,y)=>ev(({x,y})=>{const g=__T.exportCanvas().getContext('2d');return[...g.getImageData(x,y,1,1).data]},{x,y});
  await test('Pictures turn with the rotate handle in Move / Select and are drawn and clicked where they really are',async()=>{
   await freshPic();let h=await handle('rot');assert.ok(h,'a picture has a rotate handle');const p=await pivot();await dragTo(h,toward(p,90));near(await rot(),90,.6);
@@ -127,6 +127,54 @@ const {chromium}=require('playwright'),assert=require('assert/strict');
   assert.ok((await leftPixel())[0]>200,'left is red');
   await page.locator('#imRotR').click();await page.waitForTimeout(300);near(await rot(),120,.01);assert.ok((await leftPixel())[0]>200,'turning does not change the pixels');
   await page.locator('#imFlipH').click();await page.waitForTimeout(400);near(await rot(),240,.01);const lp=await leftPixel();assert.ok(lp[2]>200&&lp[0]<60,'flip mirrors the pixels '+lp)});
+ await test('Small picture flips finish within 400 ms even with a delayed canvas encoder',async()=>{
+  await freshPic({rot:120});
+  const angle=await ev(async()=>{
+   __T.setTool('image');
+   const proto=HTMLCanvasElement.prototype,encode=proto.toBlob;
+   proto.toBlob=function(cb,...args){return encode.call(this,this.width===200&&this.height===100?b=>setTimeout(()=>cb(b),650):cb,...args)};
+   try{
+    const done=document.querySelector('#imFlipH').onclick();
+    await new Promise(r=>setTimeout(r,400));
+    const result=sh.rot;await done;return result;
+   }finally{proto.toBlob=encode}
+  });
+  near(angle,240,.01)});
+ await test('Rapid flips and turns keep the original selection and undo in order',async()=>{
+  await freshPic({rot:120},800);
+  const result=await ev(async()=>{
+   const T=__T,other=T.newShape('rect',550,300),src=sh.src;
+   Object.assign(other,{x2:630,y2:400,rot:10});it0.shapes.push(other);T.setTool('image');
+   const before=it0.undo.length,flip=document.querySelector('#imFlipH').onclick(),turn=document.querySelector('#imRotR').onclick();
+   T.S.sel=other;T.render();
+   await Promise.all([flip,turn]);
+   const state=()=>[it0.shapes[0].rot,it0.shapes[0].src===src,it0.shapes[1].rot,it0.undo.length-before];
+   const both=state();T.undo();const one=state();T.undo();return [both,one,state()];
+  });
+  assert.deepEqual(result,[[330,false,10,2],[240,false,10,1],[120,true,10,0]])});
+ for(const whole of [false,true])await test('Switching captures cancels pending and queued '+(whole?'canvas':'selected layer')+' transforms without undo entries',async()=>{
+  await freshPic({rot:120},800);
+  const result=await ev(async whole=>{
+   const T=__T,src=sh.src,base=it0.base,before=it0.undo.length;
+   if(whole)T.S.sel=null;
+   T.setTool('image');
+   const proto=HTMLCanvasElement.prototype,encode=proto.toBlob;
+   let release,started;
+   const blocked=new Promise(r=>started=r);
+   proto.toBlob=function(cb,...args){
+    if(this.width!==800||this.height!==400)return encode.call(this,cb,...args);
+    release=()=>encode.call(this,cb,...args);started();
+   };
+   try{
+    const flip=document.querySelector('#imFlipH').onclick(),turn=document.querySelector('#imRotR').onclick();
+    await Promise.race([blocked,flip]);if(!release)throw Error('Large picture did not use the asynchronous encoder');
+    const other=T.addImage(QA.canvas(640,480,'#ffffff'),'other capture',{flat:true});T.openItem(other);
+    const otherBase=other.base,otherBefore=other.undo.length;
+    release();await Promise.all([flip,turn]);
+    return [it0.base===base,it0.shapes[0].src===src,it0.shapes[0].rot,it0.undo.length-before,other.base===otherBase,other.undo.length-otherBefore];
+   }finally{proto.toBlob=encode}
+  },whole);
+  assert.deepEqual(result,[true,true,120,0,true,0])});
  await test('A group with a picture turns together',async()=>{
   await freshPic();await ev(()=>{const T=__T,r=T.newShape('rect',560,220);Object.assign(r,{x2:700,y2:300,fill:'#00aa00'});__T.S.cur.shapes.push(r);T.S.sel=null;T.S.grp=[sh,r];T.render()});
   const b=await ev(()=>{const bs=[sh,__T.S.cur.shapes[1]].map(s=>__T.bbox(s)),x=Math.min(...bs.map(q=>q.x)),y=Math.min(...bs.map(q=>q.y)),R=Math.max(...bs.map(q=>q.x+q.w)),B=Math.max(...bs.map(q=>q.y+q.h));return{x,y,w:R-x,h:B-y,k:__T.scale()}});

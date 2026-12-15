@@ -91,7 +91,11 @@ async function closeAndWait(app) { const closed = new Promise(r => app.process()
     const keepFile = path.join(PROFILE, 'keep-me.txt'); fs.writeFileSync(keepFile, 'my settings file'); const keepHash = crypto.createHash('sha256').update(fs.readFileSync(keepFile)).digest('hex');
     console.log(`test install: ${V0} (old). Test releases: ${V1}, ${V2} (crashes), ${V3} (never starts), ${V4} (tampered), ${V5} (unsigned).`);
 
-    let { app, w } = await launch(); let libBefore;
+    // --production-health exercises the shipped startup budget for the healthy replacement.
+    // Keep the accelerated 10s fault scenarios and the default stress run unchanged.
+    const productionHealth=process.argv.includes('--production-health');
+    if (productionHealth) console.log('Using the production health deadline for the initial upgrade');
+    let { app, w } = await launch(productionHealth ? {SAVEIT_UPDATE_HEALTH_SECONDS:''} : {}); let libBefore;
     await test(`Starts as version ${V0}; the link is there and GitHub was not contacted on its own`, async () => {
       assert.match(await w.title(), new RegExp('Saveit ' + V0.replace(/\./g, '\\.'))); await sleep(4000); assert.equal(fake.hits.length, 0, 'no automatic requests: ' + fake.hits.join(','));
       await setMarkers(w); libBefore = await markers(w); assert.equal(libBefore.ls, 'alpha'); assert.equal(libBefore.idb, 'beta');

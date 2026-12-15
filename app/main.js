@@ -1122,17 +1122,14 @@ function ocrBlocks(words){
       fewer=Math.min(ocrRows(a).length,ocrRows(g).length);
     if(fewer>=2&&both<fewer*.5)out.push(g);else a.push(...g)}
   return out}
+const ocrWorker = require('./ocr-worker').createOcrWorker(asset('ocr.ps1'));
+app.on('will-quit', ocrWorker.close);
 async function recognize35(url){
  if(process.platform!=='win32')throw Error('Grab Text requires Windows OCR.');
  if(typeof url!=='string'||!/^data:image\/png;base64,/.test(url)||url.length>180000000)throw Error('Choose a PNG image up to 64 million pixels.');
  const img=nativeImage.createFromDataURL(url),size=img.getSize();if(img.isEmpty()||size.width*size.height>64000000)throw Error('Choose an image up to 64 million pixels.');
  const dir=await fs.promises.mkdtemp(path.join(os.tmpdir(),'saveit-ocr35-')),png=path.join(dir,'image.png');
- try{await fs.promises.writeFile(png,Buffer.from(url.split(',')[1],'base64'));const data=await new Promise((resolve,reject)=>{
- const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',asset('ocr.ps1'),'-Path',png],{windowsHide:true});let out='',err='',timedOut=false;
- const timer=setTimeout(()=>{timedOut=true;child.kill()},90000);child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');child.stdout.on('data',d=>out+=d);child.stderr.on('data',d=>err+=d);
- child.on('error',e=>{clearTimeout(timer);reject(Error('Windows text recognition could not start: '+e.message))});
- child.on('close',code=>{clearTimeout(timer);if(timedOut){reject(Error('Text recognition took too long. Select a smaller area.'));return}if(code!==0){reject(Error(/NO_ENGINE/.test(err)?'No Windows OCR language is installed. Add a language with text recognition in Windows Settings.':'Windows text recognition failed. Try a smaller area.'));return}try{resolve(JSON.parse(out.trim().replace(/^\uFEFF/,'')))}catch(e){reject(Error('Windows returned unreadable text-recognition results.'))}})
- });
+ try{await fs.promises.writeFile(png,Buffer.from(url.split(',')[1],'base64'));const data=await ocrWorker.recognize(png);
  // Merge repeated words in tile overlaps, preserving two identical lines at different positions.
  const words=[];const overlap=(a,b)=>{const w=Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x)),h=Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y));return w*h/Math.max(1,Math.min(a.w*a.h,b.w*b.h))};
  for(const [li,line] of (data.lines||[]).entries())for(const word of line.words||[]){word.line=li;const dups=words.filter(w=>overlap(w.rect,word.rect)>.65);if(!dups.length)words.push(word);

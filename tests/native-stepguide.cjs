@@ -21,11 +21,21 @@ const {_electron}=require('playwright'),path=require('path'),fs=require('fs'),as
   const od=await app.evaluate(()=>global.__od);assert.ok(/Documents$/i.test(od[0]),od[0]);assert.ok(/Pictures$/i.test(od[1]),od[1])});
  await test('A window whose opacity is 0 is not in a screen capture (the basis of the step-bar fix)',async()=>{
   const r=await app.evaluate(async({BrowserWindow,desktopCapturer,screen})=>{const d=screen.getPrimaryDisplay(),b=d.bounds,sf=d.scaleFactor;
-   const win=new BrowserWindow({x:b.x+20,y:b.y+20,width:200,height:200,frame:false,show:false,alwaysOnTop:true,focusable:false,skipTaskbar:true});
-   await win.loadURL('data:text/html,<body style="margin:0;background:%23ff0000"></body>');win.setContentProtection(true);win.showInactive();
+   const win=new BrowserWindow({x:b.x+20,y:b.y+20,width:200,height:200,frame:false,show:false,backgroundColor:'#ff0000',alwaysOnTop:true,focusable:false,skipTaskbar:true});
+   // A protected window can already be absent at opacity 1. Establish the opacity control separately.
+   try {
+   await win.loadURL('data:text/html,<body style="margin:0;background:%23ff0000"></body>');win.showInactive();
    const sleep=ms=>new Promise(r=>setTimeout(r,ms)),px=async()=>{const s=await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:Math.round(b.width*sf),height:Math.round(b.height*sf)}});const t=(s.find(q=>String(q.display_id)===String(d.id))||s[0]).thumbnail,sz=t.getSize(),buf=t.toBitmap(),x=Math.round(120*sf),y=Math.round(120*sf),o=(y*sz.width+x)*4;return[buf[o+2],buf[o+1],buf[o]]};
-   await sleep(500);const visible=await px();win.setOpacity(0);await sleep(60);const hidden=await px();win.setOpacity(1);await sleep(60);const back=await px();win.destroy();return{visible,hidden,back}});
-  const isRed=p=>p[0]>200&&p[1]<80&&p[2]<80;console.log('   capture samples (r,g,b):',JSON.stringify(r));assert.ok(!isRed(r.hidden),'hidden window still captured');assert.ok(isRed(r.visible),'baseline: visible window is captured');assert.ok(isRed(r.back),'window is back after opacity 1')});
+   // Let Windows composite the visible baseline before measuring the 60 ms hide/restore.
+   const deadline=Date.now()+5000;
+   let visible;
+   do {await sleep(100);visible=await px()} while(Date.now()<deadline&&!(visible[0]>200&&visible[1]<80&&visible[2]<80));
+   win.setOpacity(0);await sleep(60);const hidden=await px();win.setOpacity(1);await sleep(60);const back=await px();
+   win.setContentProtection(true);await sleep(100);const protectedVisible=await px();
+   win.setOpacity(0);await sleep(60);const protectedHidden=await px();
+   return{visible,hidden,back,protectedVisible,protectedHidden}
+   } finally {win.destroy()}});
+  const isRed=p=>p[0]>200&&p[1]<80&&p[2]<80;console.log('   capture samples (r,g,b):',JSON.stringify(r));assert.ok(!isRed(r.protectedHidden),'protected step bar still captured');assert.ok(!isRed(r.hidden),'hidden window still captured');assert.ok(isRed(r.visible),'baseline: visible window is captured');assert.ok(isRed(r.back),'window is back after opacity 1')});
  await test('Step Capture starts saveit-steps.exe (not PowerShell) and Stop ends it',async()=>{
   const {execSync}=require('child_process'),running=n=>{try{return execSync('tasklist /FI "IMAGENAME eq '+n+'" /NH',{encoding:'utf8'}).toLowerCase().includes(n.toLowerCase())}catch(e){return false}};
   assert.equal(running('saveit-steps.exe'),false,'no helper before');

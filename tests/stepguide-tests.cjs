@@ -34,9 +34,17 @@ const {chromium}=require('playwright'),assert=require('assert/strict');
   await guide();await ev(()=>{window.bench.save=async()=>null;__T.toast('Preparing the test…',0)});await ev(()=>__T.saveBlob(new Blob(['x']),'t.png'));await page.waitForTimeout(150);assert.equal(await toastText(),'')});
  await test('Fix 4: the first Save of an item in a session asks where; the second writes over the file silently',async()=>{
   await guide();
-  const r=await ev(async()=>{const T=__T,it=T.addImage(QA.canvas(300,200,'#ffffff'),'save once',{flat:true});T.openItem(it);window.bench.savePickCalls=[];
-   await T.save();await new Promise(r=>setTimeout(r,300));const first=window.bench.savePickCalls.length;await T.save();await new Promise(r=>setTimeout(r,300));return{first,second:window.bench.savePickCalls.length}});
-  assert.equal(r.first,1);assert.equal(r.second,1)});
+  for(const ext of ['png','jpg','webp']){
+   const r=await ev(async ext=>{
+    const T=__T,it=T.addImage(QA.canvas(300,200,'#ffffff'),'save once',{flat:true});await T.openItem(it);
+    const target='C:/docs/save-once.'+ext;let prompts=0;__saved.length=0;
+    window.bench.savePick=async()=>{prompts++;return target};
+    // A resolved Save must include both the canvas encoder and the write, even under load.
+    const state=()=>({prompts,writes:__saved.length,remembered:it.savedPath===target&&__saved.at(-1)?.path===target});
+    await T.save();const first=state();await T.save();return [first,state()];
+   },ext);
+   assert.deepEqual(r,[{prompts:1,writes:1,remembered:true},{prompts:1,writes:2,remembered:true}],ext);
+  }});
  await test('Fix 4: an item saved in an earlier session asks again, at the old file with its type listed first',async()=>{
   await guide();
   const r=await ev(async()=>{const T=__T,it=T.addImage(QA.canvas(300,200,'#ffffff'),'older',{flat:true});T.openItem(it);it.savedPath='C:\\docs\\old report.jpg';window.bench.savePickCalls=[];await T.save();await new Promise(r=>setTimeout(r,300));return window.bench.savePickCalls[0]});

@@ -29,8 +29,41 @@ await test('Peak normalize reaches target, saves editable gain and undoes',async
 await test('Normalization refuses a bypassed master rack',async()=>{await page.locator('[data-i="bypassrack"]').click();await page.locator('[data-a="normalize"]').click();assert.match(await page.locator('[data-r="error"]').textContent(),/Enable the master/);assert.equal(await ev(()=>it114.audioProject.effects.length),0)});
 await test('Normalization holds editing during measurement and unlocks afterward',async()=>{await fresh();const r=await ev(async()=>{const original=AudioEngine.mix;AudioEngine.mix=async(...args)=>{await new Promise(r=>setTimeout(r,100));return original(...args)};document.querySelector('[data-a="normalize"]').click();const locked=document.querySelector('.a94').inert;await QA.until(()=>document.querySelector('.a94').inert===false);AudioEngine.mix=original;return{locked,unlocked:!document.querySelector('.a94').inert,peak:await AudioFX.peak(await AEdit.mix(it114))}});assert.ok(r.locked&&r.unlocked);near(20*Math.log10(r.peak),-1,.005)});
 await test('Track dB fader, reset and clip gain use correct amplitudes',async()=>{await fresh();await page.locator('[data-volume]').fill('-6');await page.locator('[data-volume]').dispatchEvent('input');await page.locator('[data-volume]').dispatchEvent('change');near(await ev(()=>it114.tracks[0].vol),10**(-6/20),.0001);await page.locator('[data-volume]').dblclick();assert.equal(await ev(()=>it114.tracks[0].vol),1);await page.locator('.aclip94').click();await page.locator('[data-field="gain"]').fill('-6');await page.locator('[data-field="gain"]').press('Tab');near(await ev(()=>it114.audioProject.clips[0].gain),10**(-6/20),.0001)});
-await test('Separate stereo meters detect opposite-polarity audio and hold peaks',async()=>{await fresh(true);await page.locator('[data-a="play"]').click();await page.waitForTimeout(180);const r=await ev(()=>({left:document.querySelector('[data-r="leftDb"]').textContent,right:document.querySelector('[data-r="rightDb"]').textContent,peak:document.querySelector('[data-r="peak"]').textContent}));assert.ok(Number(r.left)>-20&&Number(r.right)>-20,JSON.stringify(r));await ev(()=>__T.audio.pause());assert.match(await page.locator('[data-r="peak"]').textContent(),/Peak/);return r});
-await test('Typed selection and Play selection respect exact endpoints',async()=>{await fresh();await page.locator('[data-r="rangeStart"]').fill('.5');await page.locator('[data-r="rangeStart"]').press('Tab');await page.locator('[data-r="rangeEnd"]').fill('1');await page.locator('[data-r="rangeEnd"]').press('Tab');assert.deepEqual(await ev(()=>{const r=__T.audio.selection;return[r.s,r.e]}),[.5,1]);await page.locator('[data-a="playrange"]').click();await page.waitForTimeout(650);assert.equal(await ev(()=>__T.audio.playing),false);near(await ev(()=>__T.audio.time),1,.001)});
+await test('Separate stereo meters detect opposite-polarity audio and hold peaks',async()=>{
+ await fresh(true);await page.locator('[data-a="play"]').click();
+ // The audio context can start late under load. Sample both channels in the same rendered frame.
+ const sample=await page.waitForFunction(()=>{
+  const left=document.querySelector('[data-r="leftDb"]').textContent,right=document.querySelector('[data-r="rightDb"]').textContent;
+  if(Number.isFinite(Number(left))&&Number.isFinite(Number(right)))return {left,right,peak:document.querySelector('[data-r="peak"]').textContent};
+ });
+ const r=await sample.jsonValue();await sample.dispose();
+ assert.ok(Number(r.left)>-20&&Number(r.right)>-20,JSON.stringify(r));await ev(()=>__T.audio.pause());assert.match(await page.locator('[data-r="peak"]').textContent(),/Peak/);return r
+});
+await test('Typed selection and Play selection respect exact endpoints',async()=>{
+ await fresh();await page.locator('[data-r="rangeStart"]').fill('.5');await page.locator('[data-r="rangeStart"]').press('Tab');await page.locator('[data-r="rangeEnd"]').fill('1');await page.locator('[data-r="rangeEnd"]').press('Tab');
+ assert.deepEqual(await ev(()=>{const r=__T.audio.selection;return[r.s,r.e]}),[.5,1]);
+ await page.locator('[data-a="playrange"]').click();
+ await page.waitForFunction(()=>!__T.audio.playing&&__T.audio.time>.5);
+ assert.equal(await ev(()=>__T.audio.playing),false);near(await ev(()=>__T.audio.time),1,.001)
+});
+await test('A selection stops on the audio clock while animation frames are suspended',async()=>{
+ await fresh();
+ const result=await ev(async()=>{
+   __T.audio.selection={s:.5,e:1};
+   const raf=window.requestAnimationFrame;
+   window.requestAnimationFrame=()=>0;
+   try{
+     document.querySelector('[data-a="playrange"]').click();
+     await QA.until(()=>__T.audio.playing);
+     await QA.sleep(850);
+     return {playing:__T.audio.playing,at:__T.audio.time};
+   }finally{
+     window.requestAnimationFrame=raf;
+     if(__T.audio.playing)document.querySelector('[data-a="play"]').click();
+   }
+ });
+ assert.equal(result.playing,false);near(result.at,1,.001);
+});
 await test('New effect settings and rack bypass survive library reload',async()=>{await fresh();await page.locator('[data-applypreset114]').click();const r=await ev(async()=>{it114.audioProject.effectsBypassed114=true;await __T.persistNow(it114);const rec=await __T.dbRead(it114.id),again={...rec,_lazy:true};await __T.hydrate(again);return{same:JSON.stringify(again.audioProject)===JSON.stringify(it114.audioProject),duration:(await AEdit.mix(again)).duration}});assert.ok(r.same);assert.equal(r.duration,3)});
 await test('Studio layout fits desktop and compact sizes; effects and output remain accessible',async()=>{await fresh();await page.locator('[data-applypreset114]').click();for(const [w,h]of [[1440,1000],[1280,800],[800,600]]){await page.setViewportSize({width:w,height:h});await page.waitForTimeout(100);const r=await ev(()=>{const a=document.querySelector('.aside').getBoundingClientRect(),o=document.querySelector('.output114').getBoundingClientRect(),s=document.querySelector('.inspector-scroll114');return{overflow:document.documentElement.scrollWidth>innerWidth,output:o.bottom<=a.bottom+1,scroll:s.clientHeight,stage:document.querySelector('.alanes').clientHeight}});assert.ok(!r.overflow&&r.output&&r.scroll>30&&r.stage>45,JSON.stringify({w,h,...r}));await page.screenshot({path:path.join(out,'audio-studio-'+w+'.png')})}await page.setViewportSize({width:1440,height:1000})});
 results.push({name:'No renderer errors',pass:errors.length===0,errors});

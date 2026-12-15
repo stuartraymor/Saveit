@@ -23,7 +23,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-function Log([string]$m) { try { Add-Content -Path $LogFile -Value ('{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $m) } catch { } }
+function Log([string]$m) {
+  # A reader can briefly deny append access. Keep the original event time across
+  # retries, and never prevent recovery if the log stays unavailable.
+  $entry = '{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $m
+  for ($attempt = 0; $attempt -lt 6; $attempt++) {
+    try { Add-Content -LiteralPath $LogFile -Value $entry -ErrorAction Stop; return }
+    catch {
+      if ($attempt -eq 5) { [Console]::Error.WriteLine('Could not append to the Saveit update log.'); return }
+      Start-Sleep -Milliseconds 100
+    }
+  }
+}
 # Progress for the "Updating Saveit" window (saveit-updating.exe reads these lines; harmless when nothing does)
 function Progress([int]$pct, [string]$text) { try { [Console]::Out.WriteLine("##P $pct $text"); [Console]::Out.Flush() } catch { } }
 function Problem([string]$text) { try { [Console]::Out.WriteLine("##E $text"); [Console]::Out.Flush() } catch { } }

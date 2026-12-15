@@ -52,6 +52,8 @@ Check 'app files installed' (Test-Path (Join-Path $dest 'resources\app\main.js')
 Check 'uninstaller installed' (Test-Path (Join-Path $dest 'Uninstall.cmd'))
 Check 'Start menu and desktop shortcuts' ((Test-Path (Join-Path $root 'StartMenu\Saveit.lnk')) -and (Test-Path (Join-Path $root 'Desktop\Saveit.lnk')))
 $ver = (Get-Content (Join-Path $dest 'resources\app\package.json') -Raw | ConvertFrom-Json).version
+$electron = (Get-Content (Join-Path $dest 'resources\app\package.json') -Raw | ConvertFrom-Json).electronVersion
+Check 'runtime matches the application' ($electron -and (Get-Item -LiteralPath (Join-Path $dest 'Saveit.exe')).VersionInfo.ProductVersion -eq $electron) $electron
 Check 'registry entry shows the version' ((Get-ItemProperty 'HKCU:\Software\SaveitSetupTest\Saveit').DisplayVersion -eq $ver) $ver
 Check 'temporary unpack folder removed' (-not (Get-ChildItem $env:TEMP -Directory -Filter 'Saveit-Setup-*' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-10) }))
 if ($open) { $btn = Button 'Close'; Press $btn; Start-Sleep -Seconds 1; $p.Refresh(); Check 'Close ends Setup' $p.HasExited }
