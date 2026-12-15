@@ -55,6 +55,10 @@ The first local installer attempt stopped while Windows still reported a running
 
 ZIP SHA-256 is `624f079af2ae2a32d891a48532a04ad7b86cbc75ead3cf116ac8451e17783581`. The signing tool verified the Ed25519 signature against the public key in the app. An isolated 10.5.5 installation on Electron 33.2.1 applied this signed ZIP from a local endpoint with its original public key. The app restarted as 10.5.9. The previous app backup and all new files matched their sources. The picture, editable layer, recent caption, item identifier and settings survived. The first test run looked for the caption inside the thumbnail. After correcting the test to check its adjacent caption and accessible name, the full run passed. The runtime stayed on 33.2.1 as expected. A second update check reported the current app version and offered the Setup download.
 
+### Public release verification
+
+[Saveit 10.5.9](https://github.com/stuartraymor/Saveit/releases/tag/v10.5.9) was published as the latest stable release. The tag and main both pointed to `8faf9b7`. GitHub reported the expected name, size and SHA-256 digest for each of the four assets. The one-click link downloaded an installer identical to the tested Setup. A second clean 10.5.5 installation used the real Check for Updates button with GitHub, no local server and no key override. The signed upgrade, automatic restart, file checks, Library and settings checks, and current-version check all passed. The locally installed 10.5.9 updater also returned current against GitHub.
+
 ## Reproduction
 
 The custom load tests use a served browser harness, fresh output directories and FFmpeg and FFprobe on PATH. The simulated device flag selects Chrome's generated file input. None of these commands uses the installed Library.
