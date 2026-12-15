@@ -1,7 +1,7 @@
 # Saveit installer (per-user, no admin rights needed)
 # Downloads the official Electron runtime from GitHub, verifies its SHA-256, then installs the app.
 # Run by Install.cmd (text output) or by Saveit-Setup.exe (-FromSetup: prints "##P percent text" progress lines and "##E message" errors instead).
-param([switch]$FromSetup)
+param([switch]$FromSetup, [string]$PrepareRuntime)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -16,8 +16,8 @@ function Fail($setupText) {
 trap { if ($FromSetup) { [Console]::Out.WriteLine('##E ' + ($_.Exception.Message -replace '[\r\n]+', ' ')); [Console]::Out.Flush(); exit 1 } else { throw } }
 
 $app     = 'Saveit'
-$runtimeUrl  = 'https://github.com/electron/electron/releases/download/v33.2.1/electron-v33.2.1-win32-x64.zip'
-$runtimeHash = 'C325A6D905C67107E166267813EA2151AE7FD316C0A88DE0081DB0B9851A9946'
+$runtimeUrl  = 'https://github.com/electron/electron/releases/download/v45.7.0/electron-v45.7.0-win32-x64.zip'
+$runtimeHash = '911CF1D9F6F0AF55971F53A3E316B5C22706EABA6C54095F976446932C3CFD82'
 # Test hook (only when SAVEIT_REVIEW_DATA is set): install into a scratch folder instead of the real places
 $testRoot = $null
 if ($env:SAVEIT_REVIEW_DATA -and $env:SAVEIT_SETUP_TEST_ROOT) { $testRoot = $env:SAVEIT_SETUP_TEST_ROOT }
@@ -29,6 +29,11 @@ if ($testRoot) {
   $dest = Join-Path $env:LOCALAPPDATA 'Programs\Saveit'; $progDir = [Environment]::GetFolderPath('Programs'); $deskDir = [Environment]::GetFolderPath('Desktop')
   $regBase = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 }
+# The development updater can request a verified payload without changing the installation.
+if ($PrepareRuntime) {
+  $dest = [IO.Path]::GetFullPath($PrepareRuntime)
+  if (!$FromSetup -or (Test-Path -LiteralPath $dest)) { throw 'Preparation requires -FromSetup and a new directory.' }
+}
 $exe     = Join-Path $dest 'Saveit.exe'
 $icon    = Join-Path $dest 'icon.ico'
 $startMenu = Join-Path $progDir 'Saveit.lnk'
@@ -36,7 +41,7 @@ $desktop   = Join-Path $deskDir 'Saveit.lnk'
 
 if (-not $FromSetup) {
   Write-Host ''
-  Write-Host "  Saveit Setup  (version 10.5.5)" -ForegroundColor Cyan
+  Write-Host "  Saveit Setup  (version 10.5.9)" -ForegroundColor Cyan
   Write-Host ''
 }
 if (-not (Test-Path (Join-Path $PSScriptRoot 'app\main.js'))) {
@@ -49,7 +54,7 @@ if (-not (Test-Path (Join-Path $PSScriptRoot 'app\main.js'))) {
 # 1. Runtime: use electron.zip next to this script if present, otherwise download it
 $zip = Join-Path $PSScriptRoot 'electron.zip'
 if (-not (Test-Path $zip)) {
-  $zip = Join-Path $env:TEMP 'capture-bench-runtime.zip'
+  $zip = Join-Path $env:TEMP 'saveit-electron-45.7.0-win32-x64.zip'
   $ok = (Test-Path $zip) -and ((Get-FileHash $zip -Algorithm SHA256).Hash -eq $runtimeHash)
   if (-not $ok) {
     if ($FromSetup) {
@@ -68,7 +73,7 @@ if (-not (Test-Path $zip)) {
         Fail 'The download did not finish. Check your internet connection and run Setup again. If a firewall or antivirus blocks it, use the zip version from the Saveit page on GitHub.'
       }
     } else {
-      Write-Host '  Downloading the app runtime (about 110 MB, one time)...'
+      Write-Host '  Downloading the app runtime (about 151 MB, one time)...'
       try { Invoke-WebRequest -Uri $runtimeUrl -OutFile $zip -UseBasicParsing }
       catch {
         Write-Host ''
@@ -83,7 +88,6 @@ if (-not (Test-Path $zip)) {
 }
 Step 72 'Checking the download...'
 if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $runtimeHash) {
-  Remove-Item $zip -Force -ErrorAction SilentlyContinue
   Fail 'The downloaded file did not match its expected fingerprint, so Setup stopped to keep your computer safe. Run Setup again.'
   Write-Host '  The runtime file did not match the expected fingerprint, so setup stopped. Run Install.cmd again.' -ForegroundColor Yellow
   exit 1
@@ -91,35 +95,63 @@ if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $runtimeHash) {
 
 # 2. Install
 Step 76 'Installing...'
-if ($testRoot) {
-  Get-Process -Name 'Saveit' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
-} else {
-  Get-Process -Name 'Saveit','Capture Bench' -ErrorAction SilentlyContinue | Stop-Process -Force
-  # Remove the earlier version (Capture Bench). Saved captures are kept.
-  $old = Join-Path $env:LOCALAPPDATA 'Programs\Capture Bench'
-  if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }
-  Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Capture Bench.lnk') -Force -ErrorAction SilentlyContinue
-  Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Capture Bench.lnk') -Force -ErrorAction SilentlyContinue
-  Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptureBench' -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CaptureBench' -Force -ErrorAction SilentlyContinue
+# Unpack and check the new copy before disturbing a working installation.
+# Sibling directories allow a same-volume rename and a rollback if the swap fails.
+$runId = [guid]::NewGuid().ToString('N')
+$stage = "$dest.staging-$runId"
+$prior = "$dest.previous-$runId"
+try {
+  New-Item -ItemType Directory -Path $stage -Force | Out-Null
+  Step 80 'Unpacking Saveit...'
+  if ($FromSetup) { Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage) }
+  else { Expand-Archive -Path $zip -DestinationPath $stage -Force }
+  Remove-Item (Join-Path $stage 'resources\default_app.asar') -Force -ErrorAction SilentlyContinue
+  Rename-Item (Join-Path $stage 'electron.exe') 'Saveit.exe'
+  Get-ChildItem (Join-Path $stage 'locales') -Exclude 'en-US.pak' | Remove-Item -Force -ErrorAction SilentlyContinue
+  Step 90 'Adding Saveit...'
+  $appDir = Join-Path $stage 'resources\app'
+  New-Item -ItemType Directory -Path $appDir -Force | Out-Null
+  Copy-Item (Join-Path $PSScriptRoot 'app\*') $appDir -Recurse -Force
+  Copy-Item (Join-Path $PSScriptRoot 'app\icon.ico') (Join-Path $stage 'icon.ico') -Force
+  Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') $stage -Force
+  Copy-Item (Join-Path $PSScriptRoot 'Uninstall.cmd') $stage -Force
+  Copy-Item (Join-Path $PSScriptRoot 'Reinstall.cmd') $stage -Force
+  foreach ($relative in 'Saveit.exe','resources\app\main.js','resources\app\index.html','resources\app\package.json','resources\app\export-file.js','resources\app\ocr-worker.js','resources\app\ocr.ps1') {
+    if (!(Test-Path -LiteralPath (Join-Path $stage $relative) -PathType Leaf)) { throw "Missing installation file $relative" }
+  }
+  $pin = (Get-Content -LiteralPath (Join-Path $appDir 'package.json') -Raw | ConvertFrom-Json).electronVersion
+  if (!$pin -or (Get-Content -LiteralPath (Join-Path $stage 'version') -Raw).Trim() -ne $pin -or
+      (Get-Item -LiteralPath (Join-Path $stage 'Saveit.exe')).VersionInfo.ProductVersion -ne $pin) {
+    throw 'The installed runtime would not match this application.'
+  }
+  if ($PrepareRuntime) {
+    [IO.Directory]::Move($stage, $dest)
+    Step 100 'Prepared'
+    exit 0
+  }
+  if ($testRoot) {
+    Get-Process -Name 'Saveit' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
+  } else {
+    Get-Process -Name 'Saveit','Capture Bench' -ErrorAction SilentlyContinue | Stop-Process -Force
+    # Remove the earlier version (Capture Bench). Saved captures are kept.
+    $old = Join-Path $env:LOCALAPPDATA 'Programs\Capture Bench'
+    if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Capture Bench.lnk') -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Capture Bench.lnk') -Force -ErrorAction SilentlyContinue
+    Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CaptureBench' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CaptureBench' -Force -ErrorAction SilentlyContinue
+  }
+  Start-Sleep -Milliseconds 500
+  if (Test-Path -LiteralPath $dest) { [IO.Directory]::Move($dest, $prior) }
+  try { [IO.Directory]::Move($stage, $dest) }
+  catch {
+    if ((Test-Path -LiteralPath $prior) -and !(Test-Path -LiteralPath $dest)) { [IO.Directory]::Move($prior, $dest) }
+    throw
+  }
+} finally {
+  if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
 }
-Start-Sleep -Milliseconds 500
-if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
-New-Item -ItemType Directory -Path $dest -Force | Out-Null
-Step 80 'Unpacking Saveit...'
-if ($FromSetup) { Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest) }
-else { Expand-Archive -Path $zip -DestinationPath $dest -Force }
-Remove-Item (Join-Path $dest 'resources\default_app.asar') -Force -ErrorAction SilentlyContinue
-Rename-Item (Join-Path $dest 'electron.exe') 'Saveit.exe'
-Get-ChildItem (Join-Path $dest 'locales') -Exclude 'en-US.pak' | Remove-Item -Force -ErrorAction SilentlyContinue
-Step 90 'Adding Saveit...'
-$appDir = Join-Path $dest 'resources\app'
-New-Item -ItemType Directory -Path $appDir -Force | Out-Null
-Copy-Item (Join-Path $PSScriptRoot 'app\*') $appDir -Recurse -Force
-Copy-Item (Join-Path $PSScriptRoot 'app\icon.ico') $icon -Force
-Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') $dest -Force
-Copy-Item (Join-Path $PSScriptRoot 'Uninstall.cmd') $dest -Force
-Copy-Item (Join-Path $PSScriptRoot 'Reinstall.cmd') $dest -Force
+if (Test-Path -LiteralPath $prior) { Remove-Item -LiteralPath $prior -Recurse -Force -ErrorAction SilentlyContinue }
 
 # 3. Shortcuts
 Step 95 'Adding shortcuts...'
@@ -142,7 +174,7 @@ Step 98 'Finishing...'
 $key = "$regBase\Saveit"
 New-Item -Path $key -Force | Out-Null
 Set-ItemProperty $key DisplayName $app
-Set-ItemProperty $key DisplayVersion '10.5.5'
+Set-ItemProperty $key DisplayVersion '10.5.9'
 Set-ItemProperty $key Publisher 'Saveit'
 Set-ItemProperty $key DisplayIcon $icon
 Set-ItemProperty $key InstallLocation $dest

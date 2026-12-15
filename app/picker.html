@@ -13,7 +13,9 @@ button.cancel{font:inherit;font-weight:600;background:#30343a;color:#e8eaec;bord
 .grid{flex:1;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px;align-content:start;padding:4px}
 .card{background:#26292d;border:2px solid #3a3f45;border-radius:12px;padding:10px;cursor:pointer;display:flex;flex-direction:column;gap:9px;text-align:left;color:inherit;font:inherit;transition:transform .12s,border-color .12s}
 .card:hover,.card:focus-visible{border-color:#2db3a0;transform:translateY(-2px);outline:none}
-.card img.t{width:100%;aspect-ratio:16/10;object-fit:contain;background:#111;border-radius:7px}
+.card .t{width:100%;aspect-ratio:16/10;object-fit:contain;background:#111;border-radius:7px}
+.card .missing{display:grid;place-content:center;text-align:center;gap:10px;color:#9aa1a8;font-size:13px}
+.missing:before{content:"";justify-self:center;width:36px;height:23px;border:2px solid currentColor;border-top-width:7px;border-radius:4px}
 .name{display:flex;gap:8px;align-items:center;font-size:13px;font-weight:600;min-width:0}
 .name img{width:18px;height:18px;flex:none}
 .name span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -32,7 +34,7 @@ const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&qu
 window.overlay.onData(d=>{
   document.body.style.backgroundImage=`url(${d.bg})`;
   list=d.list;
-  document.getElementById('g').innerHTML=list.map((w,i)=>`<button class="card" data-i="${i}"><img class="t" alt="" src="${w.thumb}"><div class="name">${w.icon?`<img alt="" src="${w.icon}">`:''}<span>${esc(w.name)}</span>${i<9?`<span class="k">${i+1}</span>`:''}</div></button>`).join('');
+  document.getElementById('g').innerHTML=list.map((w,i)=>`<button class="card" data-i="${i}" title="${esc(w.name)}">${w.thumb?`<img class="t" alt="" src="${w.thumb}">`:'<div class="t missing">Preview unavailable</div>'}<div class="name">${w.icon?`<img alt="" src="${w.icon}">`:''}<span>${esc(w.name)}</span>${i<9?`<span class="k">${i+1}</span>`:''}</div></button>`).join('');
   const first=document.querySelector('.card');if(first)first.focus();
 });
 document.getElementById('g').addEventListener('click',e=>{const b=e.target.closest('.card');if(b)window.overlay.done(list[+b.dataset.i].id)});

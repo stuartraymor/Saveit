@@ -82,13 +82,13 @@ If Windows says "Windows protected your PC", click **More info** then **Run anyw
 
 **Or use the zip:** download the latest zip from **Releases**, extract it (right-click, Extract All), and double-click `Install.cmd`.
 
-It installs for your user account only, with no admin rights. Setup downloads the Electron runtime (about 110 MB) once. For offline installs, put `electron-v33.2.1-win32-x64.zip`, renamed to `electron.zip`, next to `Install.cmd`.
+It installs for your user account only, with no admin rights. If you updated from an earlier release with Check for Updates, run Setup once to get Electron 45.7.0. Your Library and settings are kept. Setup downloads the Electron runtime (about 151 MB) once. For offline installs, put `electron-v45.7.0-win32-x64.zip`, renamed to `electron.zip`, next to `Install.cmd`.
 
 `Reinstall.cmd` reinstalls and keeps your library. `Uninstall.cmd` removes Saveit. You can also remove it from *Settings > Apps*. See [SETUP.txt](SETUP.txt) for details.
 
 **Updating:** from version 10.2.0 on, click **Check for Updates →** at the bottom right of the editor. It checks only when you click it, verifies each release's digital signature before installing, keeps your library and settings, and puts the previous version back if the new one does not start. Every release zip is published with a `.sig` signature file and a `.sha256` checksum.
 
-What's new: [10.5.5](docs/changes/CHANGES-10.5.5.md) · [10.5.4](docs/changes/CHANGES-10.5.4.md) · [10.5.3](docs/changes/CHANGES-10.5.3.md) · [10.5.2](docs/changes/CHANGES-10.5.2.md) · [10.5.1](docs/changes/CHANGES-10.5.1.md) · [all versions](docs/changes)
+What's new: [10.5.9](docs/changes/CHANGES-10.5.9.md) · [10.5.8](docs/changes/CHANGES-10.5.8.md) · [10.5.7](docs/changes/CHANGES-10.5.7.md) · [10.5.6](docs/changes/CHANGES-10.5.6.md) · [10.5.5](docs/changes/CHANGES-10.5.5.md) · [all versions](docs/changes)
 
 ## Where Saveit is going
 
@@ -110,7 +110,7 @@ Saveit has no account, no analytics and no tracking, and it never uploads your c
 
 ## Run from source
 
-Requires Electron 33: `electron app`.
+Tested with Electron 45.7.0: `electron app`.
 
 ## License
 

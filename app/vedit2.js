@@ -26,15 +26,19 @@ const EQ_F=[60,170,310,600,1000,3000,6000,12000],EQ_L=['60','170','310','600','1
 const EQ_PRESETS={Flat:[0,0,0,0,0,0,0,0],'Voice boost':[-4,-2,0,2,4,5,2,-1],'Podcast':[-3,1,2,1,2,3,1,-2],'Bass boost':[7,5,3,0,0,0,0,0],'Treble boost':[0,0,0,0,0,2,5,7],'Reduce rumble':[-12,-6,0,0,0,0,0,0],'Phone / radio':[-12,-8,0,4,6,3,-8,-12],'Muffled':[0,0,0,-2,-5,-8,-10,-12],'Bright':[-2,-1,0,0,1,3,5,6]};
 const defFx=()=>({eq:[0,0,0,0,0,0,0,0],lc:0,hc:0,comp:0,rev:0,echo:0,echoT:.3,gain:1});
 function impulse(ac,sec){const n=Math.floor(ac.sampleRate*sec),b=ac.createBuffer(2,n,ac.sampleRate);for(let c=0;c<2;c++){const d=b.getChannelData(c);for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/n,2.4)}return b}
-function buildFx(ac){
+function buildFx(ac,fixed=null){
   const inp=ac.createGain(),out=ac.createGain(),hp=ac.createBiquadFilter(),lp=ac.createBiquadFilter(),comp=ac.createDynamicsCompressor(),mk=ac.createGain();
   hp.type='highpass';hp.frequency.value=10;hp.Q.value=.7;lp.type='lowpass';lp.frequency.value=22000;lp.Q.value=.7;
   const eq=EQ_F.map((f,i)=>{const b=ac.createBiquadFilter();b.type=i===0?'lowshelf':i===EQ_F.length-1?'highshelf':'peaking';b.frequency.value=f;b.Q.value=1.0;b.gain.value=0;return b});
   // 10.3.10: the voice effect comes first, so EQ, level control, reverb and echo below still shape the changed voice.
   const vs=root.VoiceFX?root.VoiceFX.stage(ac):null;if(vs){inp.connect(vs.input);vs.output.connect(hp)}else inp.connect(hp);let n=hp;for(const b of eq){n.connect(b);n=b}n.connect(lp);lp.connect(comp);comp.connect(mk);
   const dry=ac.createGain(),rin=ac.createGain(),conv=ac.createConvolver(),rg=ac.createGain(),dl=ac.createDelay(1.5),fb=ac.createGain(),eg=ac.createGain();
-  conv.buffer=impulse(ac,1.8);mk.connect(dry);dry.connect(out);mk.connect(rin);rin.connect(conv);conv.connect(rg);rg.connect(out);
-  mk.connect(dl);dl.connect(fb);fb.connect(dl);dl.connect(eg);eg.connect(out);fb.gain.value=.35;rg.gain.value=0;eg.gain.value=0;
+  // Preview effects can change during playback. In an offline mix the settings
+  // are fixed, so don't process a reverb or echo whose output gain is zero.
+  mk.connect(dry);dry.connect(out);
+  if(!fixed||+fixed.rev){conv.buffer=impulse(ac,1.8);mk.connect(rin);rin.connect(conv);conv.connect(rg);rg.connect(out)}
+  if(!fixed||+fixed.echo){mk.connect(dl);dl.connect(fb);fb.connect(dl);dl.connect(eg);eg.connect(out)}
+  fb.gain.value=.35;rg.gain.value=0;eg.gain.value=0;
   const offline=typeof OfflineAudioContext!=='undefined'&&ac instanceof OfflineAudioContext,T=(p,v)=>{if(offline){p.value=v;return}try{p.setTargetAtTime(v,ac.currentTime,.02)}catch(_){p.value=v}};
   return{input:inp,output:out,apply(fx){fx=Object.assign(defFx(),fx||{});if(vs)vs.set(fx.voice||null);eq.forEach((b,i)=>T(b.gain,+fx.eq[i]||0));
     T(hp.frequency,fx.lc>0?fx.lc:10);T(lp.frequency,fx.hc>0?fx.hc:22000);
@@ -150,10 +154,35 @@ function ensureProject(it,meta){let e=it.edit;
 function pack(e){return e?JSON.parse(JSON.stringify(e)):null}
 root.VEditCore={clipLen,clipEnd,total,transition,TRANS,VFX,vfxState,BGS,LAYOUTS,LOOKS,lookRects,EQ_PRESETS,defFx,ensureProject,fillDefaults};
 
+// Decode the sound and check whether this decoder already honored WebM
+// timestamps. Never stretch an imported short track to match its picture.
+async function decodeTimed(ctx,blob){
+  const bytes=await blob.arrayBuffer(),clock=root.VExport?.opusClock?.(bytes);
+  const buf=await ctx.decodeAudioData(bytes);
+  if(!clock||Math.abs(buf.duration-clock.duration)>.04)return {buf,end:buf.duration};
+  return {buf,end:clock.end,spans:clock.spans};
+}
+// Copy only the requested part of the timeline. Actual holes stay silent,
+// including when a cut starts within a gap. Adjacent runs can overlap by
+// a few samples due to clock jitter, in which case the newer packet wins.
+function copyTimed(target,source,rate,from,spans){
+  const base=Math.round(from*rate);
+  for(let i=0;i<spans.length;i++){
+    const s=spans[i],pos=Math.round(s.start*rate)-base;
+    if(pos>=target.length)break;
+    const begin=Math.round(s.input*rate)+Math.max(0,-pos),out=Math.max(0,pos);
+    const end=Math.min(source.length,begin+target.length-out,i+1<spans.length?Math.round(spans[i+1].input*rate):source.length);
+    if(end>begin)target.set(source.subarray(begin,end),out);
+  }
+}
+
 // ---------- waveform peaks ----------
-async function computePeaks(blob){try{if(!blob||blob.size>90*1048576)return null;const ac=new (window.AudioContext||window.webkitAudioContext)();let buf;try{buf=await ac.decodeAudioData(await blob.arrayBuffer())}finally{try{ac.close&&ac.close()}catch(_){}} /* 10.5.4: also closed when the video has no sound (one was left open per video) */
-  const per=40,n=Math.max(1,Math.ceil(buf.duration*per)),out=new Float32Array(n),ch=buf.getChannelData(0),step=Math.max(1,Math.floor(buf.sampleRate/per));
-  for(let i=0;i<n;i++){let m=0;const s=i*step,eEnd=Math.min(ch.length,s+step);for(let j=s;j<eEnd;j+=Math.max(1,step>>6)){const a=Math.abs(ch[j]);if(a>m)m=a}out[i]=m}return out}catch(_){return null}}
+async function computePeaks(blob){try{if(!blob||blob.size>90*1048576)return null;const ac=new (window.AudioContext||window.webkitAudioContext)();let audio;try{audio=await decodeTimed(ac,blob)}finally{try{ac.close&&ac.close()}catch(_){}} /* 10.5.4: also closed when the video has no sound (one was left open per video) */
+  const {buf,spans}=audio,per=40,n=Math.max(1,Math.ceil(buf.duration*per)),out=new Float32Array(n),ch=buf.getChannelData(0),step=Math.max(1,Math.floor(buf.sampleRate/per));
+  for(let i=0;i<n;i++){let m=0;const s=i*step,eEnd=Math.min(ch.length,s+step);for(let j=s;j<eEnd;j+=Math.max(1,step>>6)){const a=Math.abs(ch[j]);if(a>m)m=a}out[i]=m}
+  if(!spans)return out;
+  const aligned=new Float32Array(Math.ceil(audio.end*per));
+  copyTimed(aligned,out,per,0,spans);return aligned}catch(_){return null}}
 
 // ---------- the playback / render engine ----------
 function makeEngine(P){
@@ -261,10 +290,21 @@ function makeEngine(P){
     if(co.mirror!==false){g.translate(C.x+C.w,C.y);g.scale(-1,1);g.drawImage(el,sx,sy,sW,sH,0,0,C.w,C.h)}else g.drawImage(el,sx,sy,sW,sH,C.x,C.y,C.w,C.h);g.restore();
     if(!C.full&&L.border){g.save();path();g.lineWidth=Math.max(1,3*e.W/1280);g.strokeStyle='#ffffff';g.stroke();g.restore()}}
   function stopPlay(){S.playing=false;cancelAnimationFrame(S.raf);clearTimeout(S.tmo);pauseEls()}
-  function step(){if(!S.playing)return;const [k,now]=clockNow();if(k===S.lastK){const dt=now-S.last;if(dt>0&&dt<1)S.t+=dt}S.last=now;S.lastK=k;const T=total(e);
+  let playRun=0;
+  function step(){if(!S.playing)return;const run=playRun;const [k,now]=clockNow();if(k===S.lastK){const dt=now-S.last;if(dt>0&&dt<1)S.t+=dt}S.last=now;S.lastK=k;const T=total(e);
     if(S.t>=T){S.t=T;stopPlay();render();S.onEnd&&S.onEnd();return}
-    syncPlay(S.t);tickAudio(S.t);render();S.onTick&&S.onTick(S.t);if(!S.playing)return;if(S.mode==='export')S.tmo=setTimeout(step,33);else S.raf=requestAnimationFrame(step)}
-  async function play(){unlock();if(S.playing)return;const T=total(e);if(S.t>=T-.02)S.t=0;S.playing=true;S.tok++;await prepare(S.t);if(!S.playing)return;tickAudio(S.t);await startEls(S.t);if(!S.playing)return;[S.lastK,S.last]=clockNow();step()}
+    syncPlay(S.t);tickAudio(S.t);render();S.onTick&&S.onTick(S.t);if(!S.playing||run!==playRun)return;if(S.mode==='export')S.tmo=setTimeout(step,33);else S.raf=requestAnimationFrame(step)}
+  async function play(){
+    unlock();if(S.playing)return;
+    const run=++playRun,T=total(e);
+    if(S.t>=T-.02)S.t=0;
+    S.playing=true;S.tok++;
+    await prepare(S.t);
+    if(!S.playing||run!==playRun)return;
+    tickAudio(S.t);await startEls(S.t);
+    if(!S.playing||run!==playRun)return;
+    [S.lastK,S.last]=clockNow();step()
+  }
   function pause(){const was=S.playing;stopPlay();if(was)render()}
   async function exportRealtime(cw,ch,onProg,ctl){stopPlay();const ac=unlock(),T=total(e);if(T<=0)throw new Error('There is nothing on the timeline yet.');
     const cv=document.createElement('canvas');cv.width=cw;cv.height=ch;const g=cv.getContext('2d'),stream=cv.captureStream(30),dest=ac.createMediaStreamDestination();
@@ -290,21 +330,27 @@ function makeEngine(P){
   function seekReader(id){const el=document.createElement('video');el.muted=true;el.preload='auto';el.src=rt.src[id].url;return{async at(us){await seekEl(el,us/1e6);return el.readyState>=2&&el.videoWidth?{img:el,w:el.videoWidth,h:el.videoHeight}:null},close(){try{el.removeAttribute('src');el.load()}catch(_){}}}}
   // one reader per clip, so two clips from the same recording (for example during a transition) each keep their own place
   async function readerFor(key,id,cache,readers,stats){if(readers[key])return readers[key];const tr=await trackOf(id,cache);if(!tr)stats.seek.add(id);const r=tr?VExport.frames(tr):seekReader(id);r.src=id;return readers[key]=r}
-  async function mixAudio(T,rate){const oac=new OfflineAudioContext(2,Math.max(1,Math.ceil(T*rate)),rate),bufs={};
-    const dec=id=>{if(!(id in bufs))bufs[id]=(async()=>{const b=await blobOf(id);if(!b)return null;try{return await oac.decodeAudioData(await b.arrayBuffer())}catch(_){return null}})();return bufs[id]};
+  async function mixAudio(T,rate,onMixProgress){const oac=new OfflineAudioContext(2,Math.max(1,Math.ceil(T*rate)),rate),bufs={};
+    const dec=id=>{if(!(id in bufs))bufs[id]=(async()=>{const b=await blobOf(id);if(!b)return null;try{return await decodeTimed(oac,b)}catch(_){return null}})();return bufs[id]};
     // 10.3.10: load the pitch processor into the export context before any voice effect is built, so the file sounds like the preview
     if(root.VoiceFX&&[e.master,...e.clips.map(c=>c.fx),...e.aud.map(c=>c.fx)].some(f=>f&&f.voice&&f.voice.on!==false&&root.VoiceFX.needsWorklet(f.voice.type)))await root.VoiceFX.prepare(oac);
-    const master=buildFx(oac);master.apply(e.master);const mg=oac.createGain(),out=oac.createGain();master.output.connect(mg);mg.connect(out);out.connect(oac.destination);
+    const master=buildFx(oac,e.master||{});master.apply(e.master);const mg=oac.createGain(),out=oac.createGain();master.output.connect(mg);mg.connect(out);out.connect(oac.destination);
     const curve=(node,t0,len,f)=>{const n=Math.max(2,Math.ceil(len*100)+1),cv=new Float32Array(n);for(let i=0;i<n;i++)cv[i]=f(Math.min(t0+i/100,t0+len-1e-4));node.setValueCurveAtTime(cv,t0,(n-1)/100)};
     curve(out.gain,0,T,t=>{let m=1;if(e.fadeIn&&t<.6)m=Math.min(m,t/.6);if(e.fadeOut&&T-t<.6)m=Math.min(m,Math.max(0,(T-t)/.6));return m});
-    for(const [list,isAud] of [[e.clips,false],[e.aud,true]])for(const c of list){const buf=await dec(c.src);if(!buf)continue;const sp=c.speed||1,len=clipLen(c),a0=Math.max(0,c.a),a1=Math.min(buf.duration,c.b);if(len<=0||a1<=a0)continue;
+    for(const [list,isAud] of [[e.clips,false],[e.aud,true]])for(const c of list){const audio=await dec(c.src);if(!audio)continue;const {buf,spans}=audio,sp=c.speed||1,len=clipLen(c),a0=Math.max(0,c.a),a1=Math.min(audio.end,c.b);if(len<=0||a1<=a0)continue;
       let src=buf,off=a0,dur=a1-a0;
-      if(Math.abs(sp-1)>1e-3){const i0=Math.floor(a0*buf.sampleRate),i1=Math.floor(a1*buf.sampleRate),chs=[];for(let k=0;k<buf.numberOfChannels;k++)chs.push(buf.getChannelData(k).slice(i0,i1));const st=VExport.stretch(chs,sp);
+      if(spans){
+        src=oac.createBuffer(buf.numberOfChannels,Math.max(1,Math.ceil(dur*buf.sampleRate)),buf.sampleRate);
+        for(let k=0;k<buf.numberOfChannels;k++)copyTimed(src.getChannelData(k),buf.getChannelData(k),buf.sampleRate,a0,spans);
+        off=0;
+      }
+      if(Math.abs(sp-1)>1e-3){const i0=Math.floor(off*buf.sampleRate),i1=Math.floor((off+dur)*buf.sampleRate),chs=[];for(let k=0;k<buf.numberOfChannels;k++)chs.push(src.getChannelData(k).slice(i0,i1));const st=VExport.stretch(chs,sp);
         src=oac.createBuffer(st.length,st[0].length,buf.sampleRate);st.forEach((d,k)=>src.copyToChannel(d,k));off=0;dur=Math.min(src.duration,len);await pause0()}
       const bs=oac.createBufferSource(),g=oac.createGain();bs.buffer=src;let node=bs;
-      if(c.fx&&JSON.stringify(Object.assign(defFx(),c.fx))!==JSON.stringify(defFx())){const fx=buildFx(oac);fx.apply(c.fx);bs.connect(fx.input);node=fx.output}
+      if(c.fx&&JSON.stringify(Object.assign(defFx(),c.fx))!==JSON.stringify(defFx())){const fx=buildFx(oac,c.fx);fx.apply(c.fx);bs.connect(fx.input);node=fx.output}
       node.connect(g);g.connect(master.input);curve(g.gain,c.start,len,t=>gainFor(c,t,isAud));bs.start(c.start,off,dur)}
-    return oac.startRendering()}
+    const meter=onMixProgress&&setInterval(()=>onMixProgress(Math.min(1,oac.currentTime/T)),250);
+    try{return await oac.startRendering()}finally{if(meter)clearInterval(meter)}}
   async function exportFrames(cw,ch,onProg,ctl,opts){if(!root.VExport||!VExport.ok)throw Error('This computer has no frame-by-frame encoder.');stopPlay();const T=total(e);if(T<=0)throw new Error('There is nothing on the timeline yet.');
     const fmt=opts.fmt==='webm'?'webm':'mp4',cache={},readers={},stats={seek:new Set()},prog=p=>{try{onProg&&onProg(p)}catch(_){}};
     let fps=+opts.fps||+e.fps||0;if(!fps){const s0=e.srcs.find(s=>s.self),tr=s0?await trackOf(s0.id,cache):null,f=(tr&&tr.fps)||30;fps=[24,25,30,50,60].reduce((a,b)=>Math.abs(b-f)<Math.abs(a-f)?b:a,30)}
@@ -313,7 +359,7 @@ function makeEngine(P){
     try{let vcfg=null;const cands=fmt==='mp4'?VExport.avcCodec(cw,ch,fps).map(codec=>({codec,avc:{format:'avc'}})):[{codec:'vp09.00.40.08'},{codec:'vp09.00.10.08'},{codec:'vp8'}];
       for(const c of cands){const cfg={...c,width:cw,height:ch,bitrate,framerate:fps,latencyMode:'quality'};try{if((await VideoEncoder.isConfigSupported(cfg)).supported){vcfg=cfg;break}}catch(_){}}
       if(!vcfg)throw Error('No '+fmt.toUpperCase()+' video encoder for '+cw+'×'+ch+'.');venc.configure(vcfg);prog(0);
-      const rate=48000,pcm=await mixAudio(T,rate);if(ctl&&ctl.cancel)return null;prog(.05);
+      prog(.01);const rate=48000,pcm=await mixAudio(T,rate,f=>prog(.01+.04*f));if(ctl&&ctl.cancel)return null;prog(.05);
       const cv=document.createElement('canvas');cv.width=cw;cv.height=ch;const g=cv.getContext('2d'),saved=S.targets;S.mode='export';S.xf={};
       try{for(let i=0;i<N;i++){if(ctl&&ctl.cancel)return null;if(verr)throw verr;const t=Math.min(i/fps,T-1e-4);S.t=t;
           const act=active(t),xf={},idle=Object.keys(readers).filter(k=>k!=='__cam'&&!act.some(c=>c.id===k));
@@ -354,12 +400,21 @@ function css(){if(document.getElementById('vedCss2'))return;const s=document.cre
 body:has(.vwrap) #undoBtn,body:has(.vwrap) #redoBtn{display:none!important}
 .vwrap{display:flex;flex-direction:row;min-height:0;min-width:0;height:100%;width:100%}
 .vmain{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow-y:auto}
-.vwrap.vmin .vtlwrap,.vwrap.vmin .vz,.vwrap.vmin .veditbar,.vwrap.vmin .vselection{display:none!important}.vwrap.vmin .vbox canvas.vprev{max-height:calc(100vh - 330px)}
+.vwrap:is(.vmin,.vlarge) :is(.vtlwrap,.vz,.veditbar,.vselection),.vwrap.vlarge :is(.vside,.vov,[data-a=tog]){display:none!important}
+.vtransport .vz{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;margin-left:auto}
+.vtransport .vz .btn{min-width:26px}
+.vtransport .vtime{min-width:0;white-space:nowrap}
+.vtransport [data-a=play]{min-width:54px}
+.vtransport [data-a=playsel]{min-width:96px}
+@media(max-width:1250px){.vpanel .vtransport .btn{padding-inline:6px}.vtransport .vz{margin-left:0}}
 .vside{width:350px;flex:none;background:var(--panel);border-left:1px solid var(--line);padding:10px 12px;display:flex;flex-direction:column;gap:9px;overflow-y:auto;min-height:0}
 .vside>*{flex-shrink:0}.vinfo{border-top:1px solid var(--line);padding-top:8px;margin-top:auto}.vinfo-h{font-size:11px;color:var(--muted);margin-bottom:5px}
 .vside .vrow input[type=number]{width:58px}
 @media(max-width:900px){.vwrap{flex-direction:column;overflow-y:auto}.vmain{flex:none}.vwrap .vstage{flex:none;height:140px;min-height:140px}.vside{width:auto;border-left:0;border-top:1px solid var(--line);max-height:none;overflow:visible}}
-.vstage{flex:1;min-height:110px;display:grid;place-items:center;padding:8px;overflow:hidden}
+.vstage{flex:1;min-height:136px;display:grid;place-items:center;padding:8px;overflow:hidden}
+.vwrap.vlarge .vmain,.vwrap.vlarge .vstage{flex:1}
+.vwrap.vlarge .vtransport{justify-content:center}
+.vwrap.vlarge .vbox canvas.vprev{min-height:0}
 .vbox{position:relative;display:inline-block;line-height:0;max-width:100%;max-height:100%}
 .vbox canvas.vprev{display:block;background:#000;max-width:100%;max-height:calc(100vh - 400px);min-height:120px;width:auto;height:auto}
 .vbox canvas.vov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;touch-action:none}
@@ -396,7 +451,9 @@ function mount(host,it,api){css();HK=api;
   it._edBlobs=it._edBlobs||{};
   host.innerHTML=`<div class="vmain"><div class="vstage"><div class="vbox"><canvas class="vprev" role="img" aria-label="Video preview"></canvas><canvas class="vov" aria-hidden="true"></canvas></div></div>
   <div class="vpanel">
-   <div class="vrow"><button class="btn" data-a="tog" title="Hide or show the timeline">▾ Hide timeline</button><button class="btn pri" data-a="play" title="Play from the playhead (Space)">Play</button><button class="btn" data-a="playsel" title="Play only the selected item or the In–Out range (Shift+Space)">Play selection</button><button class="btn" data-a="mrestart" title="Play the whole video from the beginning">Play from start</button><label><input type="checkbox" data-r="loop"> Loop</label><span class="vtime" data-r="time">Loading…</span><span class="sp"></span><span class="vz" style="display:contents"><button class="btn" data-a="zout" title="Zoom timeline out">−</button><span class="vh">Timeline zoom</span><button class="btn" data-a="zin" title="Zoom timeline in">+</button><button class="btn" data-a="fit" title="Show the whole timeline">Fit</button></span><button class="btn vz" data-a="snapping" aria-pressed="true" title="Snap clips and markers to nearby edges. Hold Alt while dragging to bypass snapping.">Snap</button></div>
+   <div class="vrow vtransport"><button class="btn" data-a="tog" title="Hide or show the timeline">▾ Hide timeline</button><button class="btn pri" data-a="play" title="Play from the playhead (Space)">Play</button><button class="btn" data-a="playsel" title="Play only the selected item or the In–Out range (Shift+Space)">Play selection</button><button class="btn" data-a="mrestart" title="Play the whole video from the beginning">Play from start</button><label><input type="checkbox" data-r="loop"> Loop</label><span class="vtime" data-r="time">Loading…</span>
+    <button class="btn" data-a="preview" title="Enlarge video preview. Escape returns to the editor." aria-pressed="false">Large preview</button>
+    <span class="vz" role="group" aria-label="Timeline zoom and snapping"><button class="btn" data-a="zout" aria-label="Zoom timeline out" title="Zoom timeline out">−</button><span class="vh">Zoom</span><button class="btn" data-a="zin" aria-label="Zoom timeline in" title="Zoom timeline in">+</button><button class="btn" data-a="fit" title="Show the whole timeline">Fit</button><button class="btn" data-a="snapping" aria-pressed="true" title="Snap clips and markers to nearby edges. Hold Alt while dragging to bypass snapping.">Snap</button></span></div>
    <div class="veditbar" role="group" aria-label="Timeline editing controls">
     <div class="vrow vclip-actions" role="group" aria-label="Clip editing">
      <button class="btn" data-a="split" title="Split clips at the playhead (S)">Split</button><button class="btn" data-a="del" title="Delete the selected clip and close its gap (Delete)">Delete &amp; close gap</button><button class="btn" data-a="delgap" title="Delete the selected video clip without moving later clips (Shift+Delete)">Delete (keep gap)</button><button class="btn" data-a="addvid" title="Add videos from your library or files to the end of the timeline">Add videos…</button><button class="btn" data-a="dupclip" title="Put a copy of the selected clip immediately after it">Duplicate clip</button>
@@ -490,15 +547,33 @@ function mount(host,it,api){css();HK=api;
   const D=()=>Math.max(total(e||{clips:[],aud:[]}),0.1);
   const newTimedRange=(seconds=3)=>{const t0=clamp(eng.t,0,Math.max(0,D()-.1));return{t0,t1:Math.min(D(),t0+seconds)}};
   const selVfx=()=>sel&&sel.type==='vfx'?sel.ref:null,selZoom=()=>sel&&sel.type==='zoom'?sel.ref:null,zedit=()=>!!(selZoom()&&tab==='zoom'&&!crop),selOv=()=>sel&&sel.type==='ov'?sel.ref:null,selCap=()=>sel&&sel.type==='cap'?sel.ref:null,selClip=()=>sel&&(sel.type==='clip'||sel.type==='aud')?sel.ref:null;
-  const snap=()=>{hist.push(JSON.stringify(e));if(hist.length>100)hist.shift();fut=[]};
+  // Range commands reset the markers. Save those markers with the edit so
+  // Undo can restore the interval for correction without moving it on unrelated edits.
+  const historyEntry=withRange=>({project:JSON.stringify(e),range:withRange?{inT,outT}:null});
+  const snap=(withRange=false)=>{hist.push(historyEntry(withRange));if(hist.length>100)hist.shift();fut=[]};
   // 8.07: a click fires pointerdown and focus; save one undo step, not two.
-  const snapOnce=()=>{if(hist[hist.length-1]!==JSON.stringify(e))snap()};
+  const snapOnce=()=>{if(hist[hist.length-1]?.project!==JSON.stringify(e))snap()};
   const changed=()=>{vDirty=true;try{api.changed&&api.changed()}catch(_){}};
   const redraw=()=>{if(eng)eng.seek(eng.t)};
   // 8.04: keep the whole preview inside its area (the CSS cap alone let the timeline cover the bottom on smaller windows).
-  const stageEl=q('.vstage'),fitPrev=()=>{const h=stageEl.clientHeight-16;if(h>0)prev.style.maxHeight=Math.max(120,h)+'px'};
+  const stageEl=q('.vstage'),largePreview=()=>host.classList.contains('vlarge');
+  function fitPrev(){
+    const h=stageEl.clientHeight-16;
+    if(h<=0)return;
+    prev.style.maxHeight=Math.max(120,h)+'px';
+    prev.style.width=largePreview()&&e?Math.min(stageEl.clientWidth-16,h*e.W/e.H)+'px':'';
+  }
+  function setPreview(large){
+    if(large===largePreview())return;
+    host.classList.toggle('vlarge',large);
+    const button=q('[data-a=preview]');
+    button.setAttribute('aria-pressed',String(large));
+    button.textContent=large?'Back to editor':'Large preview';
+    button.title=large?'Return to the video editor (Escape)':'Enlarge video preview. Escape returns to the editor.';
+    fitPrev();dirty();
+  }
   const fitObs=new ResizeObserver(()=>{fitPrev();vDirty=true});fitObs.observe(stageEl);
-  function sizePrev(){const cw=Math.min(960,e.W),ch=Math.round(cw*e.H/e.W);prev.width=cw;prev.height=ch;ov.width=e.W;ov.height=e.H;prev.style.aspectRatio=cw+'/'+ch;eng.setTargets([{g:pg,cw,ch}]);redraw()}
+  function sizePrev(){const cw=Math.min(960,e.W),ch=Math.round(cw*e.H/e.W);prev.width=cw;prev.height=ch;ov.width=e.W;ov.height=e.H;prev.style.aspectRatio=cw+'/'+ch;fitPrev();eng.setTargets([{g:pg,cw,ch}]);redraw()}
   function select(type,ref){if(crop&&ref!==crop.c)cropStop(true);sel=type?{type,ref}:null;
     if(type==='ov'){showPane('tools')}
     else if(type){const target={aud:'audio',cap:'caps',zoom:'zoom',vfx:'vfx'}[type]||'clip';const keepClip=type==='clip'&&pane==='video'&&['clip','trans','audio'].includes(tab);showPane('video');if(!keepClip)setTab(target)}
@@ -519,8 +594,9 @@ function mount(host,it,api){css();HK=api;
   const srcIdx=id=>Math.max(0,e.srcs.findIndex(x=>x.id===id));
   const PALETTE=['#2db3a0','#5aa2ff','#b07cf5','#f08a3c','#4cc16b','#e65f8a'];
   const ovName=o=>({arrow:'Arrow',rect:'Box',ellipse:'Circle',line:'Line',highlight:'Highlight',text:'Text',step:'Step '+(o.n||''),stamp:'Stamp',blur:'Blur'})[o.t]||'Item';
-  let lastD=0;
-  function drawTl(){{const d=D();if(Math.abs(outT-lastD)<.02||outT>d)outT=d;if(inT>outT-.1)inT=0;lastD=d}syncRange();const dpr=devicePixelRatio||1,lay=layout();tl.style.width=Math.max(1,zoom)*100+'%';tl.style.height=lay.H+'px';const W=tl.clientWidth,H=lay.H;if(!W)return;
+  const timeEpsilon=1e-8,shortRange=()=>outT-inT<.1-timeEpsilon;
+  let lastD=0,followOnDraw=false;
+  function drawTl(){{const d=D();if(Math.abs(outT-lastD)<timeEpsilon||outT>d)outT=d;if(shortRange())inT=0;lastD=d}syncRange();const dpr=devicePixelRatio||1,lay=layout();tl.style.width=Math.max(1,zoom)*100+'%';tl.style.height=lay.H+'px';const W=tl.clientWidth,H=lay.H;if(!W){if(eng.playing)followOnDraw=true;return}
     if(tl.width!==Math.round(W*dpr)||tl.height!==Math.round(H*dpr)){tl.width=Math.round(W*dpr);tl.height=Math.round(H*dpr)}
     const g=tl.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
     const circ=(x,y,r,fill,stroke)=>{g.beginPath();g.arc(x,y,r,0,7);g.fillStyle=fill;g.fill();g.lineWidth=2;g.strokeStyle=stroke;g.stroke()};
@@ -544,7 +620,9 @@ function mount(host,it,api){css();HK=api;
     const px=xOf(eng.t);g.fillStyle='#fff';g.fillRect(px-1,0,2,H);g.beginPath();g.moveTo(px-6,0);g.lineTo(px+6,0);g.lineTo(px,8);g.fill();
     g.font='10px sans-serif';for(const gr of lay.G){const tw=g.measureText(gr.name).width;g.fillStyle='rgba(22,24,26,.85)';g.fillRect(2,gr.y-10,tw+8,13);g.fillStyle='rgba(255,255,255,.8)';g.fillText(gr.name,6,gr.y)}
     if(snapGuide!=null&&tdrag){const sx=xOf(snapGuide);g.strokeStyle='#f5c400';g.lineWidth=2;g.setLineDash([4,3]);g.beginPath();g.moveTo(sx,18);g.lineTo(sx,H);g.stroke();g.setLineDash([]);const label='Snap · '+fmt(snapGuide),sw=g.measureText(label).width+10,lx=clamp(sx+5,0,Math.max(0,W-sw));g.fillStyle='#f5c400';g.fillRect(lx,18,sw,16);g.fillStyle='#111';g.fillText(label,lx+5,30)}
-    if(zoom>1&&eng.playing){const w=tl.parentElement;if(px<w.scrollLeft+20||px>w.scrollLeft+w.clientWidth-20)w.scrollLeft=Math.max(0,px-w.clientWidth*.3)}}
+    if(zoom>1&&(eng.playing||followOnDraw)){const w=tl.parentElement;if(px<w.scrollLeft+20||px>w.scrollLeft+w.clientWidth-20)w.scrollLeft=Math.max(0,px-w.clientWidth*.3)}
+    followOnDraw=false;
+  }
 
   // ----- timeline interaction -----
   const HR=9,tget=x=>x.type==='clip'||x.type==='aud'?[x.ref.start,clipEnd(x.ref)]:[x.ref.t0,x.ref.t1];
@@ -586,7 +664,12 @@ function mount(host,it,api){css();HK=api;
     const c=tl.getBoundingClientRect();moveTimelineDrag(p.x-c.left,p.y-c.top,p.alt);dirty()}
   const finishTimelineDrag=()=>{const d=tdrag;tdrag=null;snapGuide=null;dirty();if(d&&d.moved){changed();eng.seek(eng.t);refreshProps();if(d.it&&d.it.type==='cap')caplist();if(d.it&&d.it.type==='ov')ovui();if(d.it&&d.it.type==='vfx')vfxui()}};
   tl.addEventListener('pointerup',finishTimelineDrag);tl.addEventListener('pointercancel',finishTimelineDrag);tl.addEventListener('lostpointercapture',finishTimelineDrag);
-  tl.parentElement.addEventListener('wheel',ev=>{if(!ev.ctrlKey||!ready)return;ev.preventDefault();zoom=ev.deltaY<0?Math.min(16,zoom*1.25):Math.max(1,zoom/1.25);if(zoom<1.05)zoom=1;keepHead()},{passive:false});
+  tl.parentElement.addEventListener('wheel',ev=>{
+    if(!ev.ctrlKey||!ready||!ev.deltaY)return;
+    ev.preventDefault();
+    const x=ev.clientX-tl.getBoundingClientRect().left;
+    zoomTimeline(zoom*(ev.deltaY<0?1.25:.8),tOf(x),x-tl.parentElement.scrollLeft);
+  },{passive:false});
 
   let contextMenu=null;
   function closeContext(){contextMenu?.remove();contextMenu=null}
@@ -625,22 +708,23 @@ function mount(host,it,api){css();HK=api;
     for(const key of ['caps','ovs','zooms','vfx']){const out=[];for(const c of e[key]){if(c.t1<=a)out.push(c);else if(c.t0>=b){c.t0-=gap;c.t1-=gap;out.push(c)}
       else if(c.t0<a&&c.t1>b){c.t1-=gap;out.push(c)}else if(c.t0<a){c.t1=a;if(c.t1-c.t0>.1)out.push(c)}else if(c.t1>b){c.t0=a;c.t1-=gap;out.push(c)}}e[key]=out}}
   const act={
+    preview(){setPreview(!largePreview())},
     cropstart(){cropStart()},cropstop(){cropStop(true)},cropcancel(){cropStop(false)},cropreset(){cropReset()},
     tog(){host.classList.toggle('vmin');q('[data-a="tog"]').textContent=host.classList.contains('vmin')?'▴ Show timeline':'▾ Hide timeline';requestAnimationFrame(()=>{sizePrev&&sizePrev();drawTl()})},mplay(){if(eng.playing)eng.pause();else{playRange=null;eng.unlock();eng.play()}},mrestart(){playAll()},
     fit(){zoom=1;tl.parentElement.scrollLeft=0;dirty()},snapping(){snapEnabled=!snapEnabled;q('[data-a=snapping]').setAttribute('aria-pressed',snapEnabled)},
     exportfile(){api.exportFile?.()},
-    play(){togglePlay()},playsel(){playSel()},zin(){zoom=Math.min(16,zoom*1.6);keepHead()},zout(){zoom=Math.max(1,zoom/1.6);if(zoom<1.05)zoom=1;keepHead()},
+    play(){togglePlay()},playsel(){playSel()},zin(){zoomTimeline(zoom*1.6)},zout(){zoomTimeline(zoom/1.6)},
     setin(){select(null);inT=clamp(eng.t,0,outT-.1);syncRange()},setout(){select(null);outT=clamp(eng.t,inT+.1,D());syncRange()},
     split(){const t=eng.t,targets=selClip()?[sel]:[...e.clips.map(c=>({type:'clip',ref:c})),...e.aud.map(c=>({type:'aud',ref:c}))];let n=0;snap();
       let skipped=0;for(const tg of targets){const c=tg.ref;if(tg.type==='clip'&&e.clips.some(o=>o!==c&&o.start<t&&clipEnd(o)>t)){skipped++;continue}if(t>c.start+MIN&&t<clipEnd(c)-MIN){const sp=c.speed||1,c2=clone(c);c2.id=newId(e,tg.type==='clip'?'c':'a');c2.a=c.a+(t-c.start)*sp;c2.start=t;c2.afi=0;c2.trans={type:'none'};c.b=c2.a;c.afo=0;(tg.type==='clip'?e.clips:e.aud).push(c2);n++}}
       if(!n){hist.pop();toast(skipped?'The playhead is inside a transition. Move it outside the change between clips to split.':'Move the playhead inside a clip first.');return}eng.sync();redraw();changed()},
     del(){doDelete(false)},delgap(){doDelete(true)},
-    trimstart(){if(inT<MIN){toast('Move the In marker past the beginning first.');return}snap();removeSpan(0,inT);inT=0;outT=D();sel=null;playRange=null;eng.pause();eng.sync();eng.t=0;redraw();refreshAll();changed()},
-    trimend(){if(D()-outT<MIN){toast('Move the Out marker before the end first.');return}snap();removeSpan(outT,total(e)+1e5);inT=0;outT=D();sel=null;playRange=null;eng.pause();eng.sync();eng.t=Math.min(eng.t,D());redraw();refreshAll();changed()},
-    cut(){if(outT-inT<.1||(inT<=MIN&&outT>=D()-MIN)){toast('Set In (I) and Out (O) around the part to remove first.');return}snap();removeSpan(inT,outT);inT=0;outT=D();sel=null;eng.sync();eng.t=Math.min(eng.t,D());redraw();refreshAll();changed();toast('Middle removed. The remaining parts joined together.')},
-    trim(){if(outT-inT<.1||(inT<=MIN&&outT>=D()-MIN)){toast('Set In (I) and Out (O) around the part to keep first.');return}snap();removeSpan(outT,total(e)+1e5);removeSpan(0,inT);inT=0;outT=D();sel=null;eng.sync();eng.t=0;redraw();refreshAll();changed()},
-    undo(){const h=hist.pop();if(!h){toast('Nothing to undo.');return}fut.push(JSON.stringify(e));restore(h)},
-    redo(){const h=fut.pop();if(!h){toast('Nothing to redo.');return}hist.push(JSON.stringify(e));restore(h)},
+    trimstart(){if(inT<MIN){toast('Move the In marker past the beginning first.');return}snap(true);removeSpan(0,inT);inT=0;outT=D();sel=null;playRange=null;eng.pause();eng.sync();eng.t=0;redraw();refreshAll();changed()},
+    trimend(){if(D()-outT<MIN){toast('Move the Out marker before the end first.');return}snap(true);removeSpan(outT,total(e)+1e5);inT=0;outT=D();sel=null;playRange=null;eng.pause();eng.sync();eng.t=Math.min(eng.t,D());redraw();refreshAll();changed()},
+    cut(){if(shortRange()||(inT<=MIN&&outT>=D()-MIN)){toast('Set In (I) and Out (O) around the part to remove first.');return}snap(true);eng.pause();playRange=null;removeSpan(inT,outT);inT=0;outT=D();sel=null;eng.sync();eng.t=Math.min(eng.t,D());redraw();refreshAll();changed();toast('Middle removed. The remaining parts joined together.')},
+    trim(){if(shortRange()||(inT<=MIN&&outT>=D()-MIN)){toast('Set In (I) and Out (O) around the part to keep first.');return}snap(true);eng.pause();playRange=null;removeSpan(outT,total(e)+1e5);removeSpan(0,inT);inT=0;outT=D();sel=null;eng.sync();eng.t=0;redraw();refreshAll();changed()},
+    undo(){const h=hist.pop();if(!h){toast('Nothing to undo.');return}fut.push(historyEntry(h.range));restore(h)},
+    redo(){const h=fut.pop();if(!h){toast('Nothing to redo.');return}hist.push(historyEntry(h.range));restore(h)},
     dupclip(){const c=selClip();if(!c){toast('Click a clip on the timeline first.');return}snap();const ty=sel.type,len=clipLen(c),end=clipEnd(c),list=ty==='clip'?e.clips:e.aud;
       for(const x of list)if(x!==c&&x.start>=end-1e-6)x.start+=len;if(ty==='clip')for(const x of [...e.aud,...e.caps,...e.ovs,...e.zooms,...e.vfx]){if(x.start!=null){if(x.start>=end-1e-6)x.start+=len}else if(x.t0>=end-1e-6){x.t0+=len;x.t1+=len}}
       const d=clone(c);d.id=newId(e,ty==='clip'?'c':'a');d.start=end;if(d.trans)d.trans={type:'none'};list.push(d);eng.sync();select(ty,d);redraw();changed();toast('Duplicated. The copy is right after the original.')},
@@ -666,10 +750,10 @@ function mount(host,it,api){css();HK=api;
     apply(){run('video')},gif(){run('gif')},stop(){if(exp)exp.cancel=true}};
   // 10.1.7: Undo/Redo keep the selection (found again by id) and the In–Out range
   const SEL_LIST={clip:'clips',aud:'aud',cap:'caps',zoom:'zooms',vfx:'vfx',ov:'ovs'};
-  function restore(h){const st=sel?.type,key=st&&SEL_LIST[st],sid=sel&&(sel.ref.id!=null?sel.ref.id:null),sidx=key?e[key].indexOf(sel.ref):-1,i0=inT,o0=outT,atEnd=Math.abs(outT-D())<.02;
-    for(const k of Object.keys(e))delete e[k];Object.assign(e,JSON.parse(h));fillDefaults(e);
+  function restore(h){const st=sel?.type,key=st&&SEL_LIST[st],sid=sel&&(sel.ref.id!=null?sel.ref.id:null),sidx=key?e[key].indexOf(sel.ref):-1,i0=h.range?.inT??inT,o0=h.range?.outT??outT,atEnd=!h.range&&Math.abs(outT-D())<timeEpsilon;
+    for(const k of Object.keys(e))delete e[k];Object.assign(e,JSON.parse(h.project));fillDefaults(e);
     let ref=null;if(key){const l=e[key];ref=sid!=null?l.find(x=>x.id===sid):l[sidx]}sel=ref?{type:st,ref}:null;
-    eng.sync();eng.refreshFx();sizePrev();outT=atEnd?D():Math.min(o0,D());inT=Math.min(i0,Math.max(0,outT-.1));refreshAll();changed()}
+    eng.sync();eng.refreshFx();sizePrev();lastD=D();outT=atEnd?D():Math.min(o0,D());inT=Math.min(i0,Math.max(0,outT-.1));refreshAll();changed()}
   function doDelete(keepGap){if(!sel){toast('Click something on the timeline first.');return}snap();const r=sel.ref,ty=sel.type;
     if(ty==='clip'){const s0=r.start,end=clipEnd(r);e.clips=e.clips.filter(c=>c!==r);if(!keepGap){/* 10.3.10: close only the part no other video clip still covers (B-roll over a main clip, a crossfade overlap) */let gs=s0;for(const c of e.clips)if(c.start<=gs+1e-6&&clipEnd(c)>gs)gs=clipEnd(c);const nx=e.clips.filter(c=>c.start>gs-1e-6).map(c=>c.start),ge=Math.min(end,...nx);
       if(ge-gs>1e-6)removeSpan(gs,ge)}
@@ -681,7 +765,18 @@ function mount(host,it,api){css();HK=api;
   function setOverlap(c,len){const p=prevOf(c);if(!p){toast('This is the first clip, so there is nothing to change from.');return false}
     len=clamp(len,.1,Math.max(.1,Math.min(clipLen(p),clipLen(c))));const s0=c.start,delta=(clipEnd(p)-len)-s0;for(const x of [...e.clips,...e.aud])if(x===c||x.start>=s0-1e-6)x.start=Math.max(0,x.start+delta);
     for(const x of [...e.caps,...e.ovs,...e.zooms,...e.vfx])if(x.t0>=s0-1e-6){x.t0=Math.max(0,x.t0+delta);x.t1=Math.max(x.t0+.1,x.t1+delta)}return true}
-  const keepHead=()=>requestAnimationFrame(()=>{const w=tl.parentElement;w.scrollLeft=Math.max(0,xOf(eng.t)-w.clientWidth/2)});
+  // The buttons centre on the playhead. Ctrl+wheel keeps the frame under the cursor.
+  function zoomTimeline(next,at=eng.t,offset=tl.parentElement.clientWidth/2){
+    zoom=next<1.05?1:Math.min(16,next);
+    tl.style.width=zoom*100+'%';
+    tl.parentElement.scrollLeft=xOf(at)-offset;
+    dirty();
+  }
+  function seekByKey(t){
+    eng.pause();playRange=null;eng.seek(t);
+    // Defer scrolling until the timeline has a width, including after large preview.
+    followOnDraw=true;
+  }
   host.addEventListener('click',ev=>{const b=ev.target.closest('[data-a]');if(!b||!ready)return;const a=b.dataset.a;if(exp&&!/^(stop|tog|zin|zout)$/.test(a)){toast('The video is being saved. Wait for it to finish, or click Cancel in Export.');return}if(crop&&!/^(crop|tog|zin|zout)/.test(a))cropStop(true);const f=act[a];if(f)f()});
 
   // ----- playback -----
@@ -691,7 +786,15 @@ function mount(host,it,api){css();HK=api;
   async function playSel(){if(eng.playing){eng.pause();playRange=null;return}const r=curRange();if(!r){toast('Select a clip or set In and Out first.');return}playRange={a:r[0],b:r[1]};eng.t=r[0];eng.unlock();await eng.play()}
   async function playAll(){eng.pause();playRange=null;eng.t=0;await eng.play()}
   let lkSeekT=0;const lkFollow=()=>{if(tab==='look'&&!eng.playing){clearTimeout(lkSeekT);lkSeekT=setTimeout(()=>lookui(),350)}};
-  function onTick(t){if(playRange&&t>=playRange.b-.02){if(R('loop').checked){const a=playRange.a;eng.pause();eng.seek(a).then(()=>eng.play())}else{eng.pause();eng.t=playRange.b;eng.render();playRange=null}}}
+  function onTick(t){
+    if(!playRange||t<playRange.b-.02)return;
+    eng.pause();
+    if(R('loop').checked){
+      // play() already seeks during preparation. Start the next pass immediately
+      // so Pause is available throughout the rewind and can cancel it.
+      eng.t=playRange.a;eng.play();
+    }else{eng.t=playRange.b;eng.render();playRange=null}
+  }
 
   // ----- panels -----
   qa('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;qa('[data-tab]').forEach(x=>x.setAttribute('aria-pressed',x===b));qa('[data-sec]').forEach(s=>s.hidden=s.dataset.sec!==tab);{const hn=R('hint');if(hn)hn.hidden=!['clip','trans','zoom'].includes(tab)}if(tab==='audio')showFx();refreshProps();ovui();if(tab==='look')lookui()});
@@ -903,32 +1006,66 @@ function mount(host,it,api){css();HK=api;
   R('ofs').onchange=()=>{const o=selOv();if(o){snap();o.fs=clamp(+R('ofs').value||24,8,400);o._w=null;eng.render();changed()}};
   R('of').onchange=()=>{const o=selOv();if(o){snap();o.t1=Math.min(D(),o.t1);o.t0=clamp(+R('of').value||0,0,o.t1-.1);ovui();changed()}};R('ot2').onchange=()=>{const o=selOv();if(o){snap();o.t0=Math.min(o.t0,D()-.1);o.t1=clamp(+R('ot2').value||0,o.t0+.1,D());ovui();changed()}};
   function syncRange(){for(const [key,value] of [['in',inT],['out',outT]]){const input=R(key);if(input&&document.activeElement!==input)input.value=value.toFixed(2)}}
-  R('in').onchange=()=>{inT=clamp(+R('in').value||0,0,outT-.1)};R('out').onchange=()=>{outT=clamp(+R('out').value||0,inT+.1,D())};
+  function setTypedMarker(key){
+    const value=R(key).valueAsNumber;
+    if(!Number.isFinite(value)){R(key).value=(key==='in'?inT:outT).toFixed(2);return}
+    // Match dragging a marker or using I/O. A selected clip takes priority
+    // over the markers during preview until its selection is cleared.
+    // Clearing a clip selection commits its pending crop. Leave the crop
+    // controls active until the user applies or cancels the edit.
+    if(!crop)select(null);
+    playRange=null;
+    // A replacement interval may be entered in either order. Let its first
+    // marker cross the previous range instead of truncating what was typed.
+    if(key==='in'){
+      if(value>outT-.1+timeEpsilon&&value<=D()-.1+timeEpsilon)outT=D();
+      inT=clamp(value,0,outT-.1);
+    }else{
+      if(value<inT+.1-timeEpsilon&&value>=.1)inT=0;
+      outT=clamp(value,inT+.1,D());
+    }
+    syncRange();
+    R(key).value=(key==='in'?inT:outT).toFixed(2)
+  }
+  R('in').onchange=()=>setTypedMarker('in');R('out').onchange=()=>setTypedMarker('out');
   host.addEventListener('keydown',x=>{if(x.target.matches('input,select,textarea'))x.stopPropagation()});
   // ----- export -----
   async function run(kind){if(exp||!ready)return;exp={cancel:false};eng.pause();const bar=R('prog'),fill=bar.firstElementChild,stopB=q('[data-a="stop"]');bar.hidden=false;stopB.hidden=false;fill.style.width='0';const prog=p=>{fill.style.width=Math.round(p*100)+'%'};
     try{
       if(kind==='video'){const sz=R('osize').value;let cw=e.W,ch=e.H;if(sz!=='project'){ch=+sz;cw=Math.round(ch*e.W/e.H)}cw&=~1;ch&=~1;toast('Saving edited video… every frame is drawn, so nothing is dropped.',6000);
-        const o=await eng.exportRun(cw,ch,prog,exp,{fmt:'mp4'});if(!o)return;const n=api.addVideo(o.mp4||o.webm,(it.name||'Video')+' (edited)',it.thumb);n.webm=o.webm||null;n.mp4=o.mp4||null;api.persist(n);toast('Saved as a new video in your library.')}
+        const o=await eng.exportRun(cw,ch,prog,exp,{fmt:'mp4'});if(!o||exp.cancel||dead)return;
+        // Rendering has finished. Opening our own result must not trip the
+        // editor switch guard that protects an in-progress export.
+        exp=null;
+        const n=api.addVideo(o.mp4||o.webm,(it.name||'Video')+' (edited)',it.thumb);n.webm=o.webm||null;n.mp4=o.mp4||null;api.persist(n);toast('Saved as a new video in your library.')}
       else{const fps=clamp(+R('fps').value||10,1,30),w=Math.max(2,Math.min(e.W,Math.max(64,+R('gw').value||480)))&~1,h=Math.round(w*e.H/e.W)&~1,T=D();let n=Math.max(1,Math.floor(T*fps)),times=Array.from({length:n},(_,i)=>i/fps),capped=false;if(n>900){times=Array.from({length:900},(_,i)=>i*T/900);capped=true}
         const gw=new GifWriter(w,h,true);toast('Making GIF…',3000);const ok=await eng.renderTimes(times,w,h,(g,i)=>{gw.addFrame(g.getImageData(0,0,w,h).data,Math.round(100/(capped?900/T:fps)));prog((i+1)/times.length)},exp);
         if(!ok)return;await api.saveBlob(gw.finish(),api.baseName(it)+'.gif');if(capped)toast('That was long, so frames were thinned to keep the GIF a sensible size.',5000)}
     }catch(err){toast('Export failed: '+(err.message||err),6000)}
-    finally{exp=null;bar.hidden=true;stopB.hidden=true;try{eng.seek(0)}catch(_){}}}
+    finally{exp=null;bar.hidden=true;stopB.hidden=true;try{if(!dead)eng.seek(0)}catch(_){}}}
   // ----- keys -----
   // which buttons were reached with the keyboard (Chrome's :focus-visible turns on for any focused button once a key is pressed, so it can't tell)
   let lastInput='key';const kbdFocused=new WeakSet(),onPtr=()=>{lastInput='mouse'},onKey=()=>{lastInput='key'},onFocus=ev=>{if(ev.target&&ev.target.matches&&ev.target.matches('button,summary,[role=button],a')){if(lastInput==='key')kbdFocused.add(ev.target);else kbdFocused.delete(ev.target)}};
   document.addEventListener('pointerdown',onPtr,true);document.addEventListener('keydown',onKey,true);host.addEventListener('focusin',onFocus);
-  const key=ev=>{if(dead||!ready||!host.isConnected||!host.offsetParent||document.querySelector('.modal'))return;if(exp)return;if(ev.target.matches&&ev.target.matches('input,select,textarea,[contenteditable],[contenteditable] *'))return;const k=ev.key.toLowerCase();
+  const key=ev=>{if(dead||!ready||!host.isConnected||!host.offsetParent||document.querySelector('.modal'))return;if(largePreview()&&ev.key==='Escape'){
+      ev.preventDefault();ev.stopPropagation();setPreview(false);
+      q('[data-a=preview]').focus({preventScroll:true});return
+    }
+    if(exp)return;if(ev.target.matches&&ev.target.matches('input,select,textarea,[contenteditable],[contenteditable] *'))return;const k=ev.key.toLowerCase();
+    if(largePreview()&&!ev.ctrlKey&&!ev.metaKey&&!ev.altKey&&['s','delete','backspace'].includes(k)){
+      ev.preventDefault();ev.stopPropagation();
+      if(!ev.repeat)toast('Press Escape to return to the editor before splitting or deleting.');
+      return
+    }
     // 10.1.8: Space or Enter on a button reached with the keyboard presses that button (after a mouse click, Space still plays)
     if((k===' '||k==='enter')&&kbdFocused.has(ev.target))return;if(crop&&(k==='enter'||k==='escape')){cropStop(k==='enter');ev.preventDefault();ev.stopPropagation();return}
     if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&k==='v'){ev.preventDefault();ev.stopPropagation();api.pasteMedia?.(ev.shiftKey?'insert':'stack');return}
     if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&(k==='z'||k==='y')){ev.preventDefault();if(k==='y'||ev.shiftKey)act.redo();else act.undo()}
     else if(ev.ctrlKey||ev.metaKey||ev.altKey)return;
-    else if(k==='home'){ev.preventDefault();eng.pause();eng.seek(0)}else if(k==='end'){ev.preventDefault();eng.pause();eng.seek(D())}
+    else if(k==='home'){ev.preventDefault();seekByKey(0)}else if(k==='end'){ev.preventDefault();seekByKey(D())}
     else if(k==='delete'||k==='backspace'){if(sel){ev.preventDefault();doDelete(ev.shiftKey)}else return}
     else if(k==='escape'){select(null);playRange=null}else if(k===' '){ev.preventDefault();if(ev.shiftKey)playSel();else togglePlay()}else if(k==='i')act.setin();else if(k==='o')act.setout();else if(k==='s'&&!ev.ctrlKey&&!ev.metaKey)act.split();
-    else if(k==='arrowleft'){ev.preventDefault();eng.pause();eng.seek(eng.t-(ev.shiftKey?1:1/(e.fps||30)))}else if(k==='arrowright'){ev.preventDefault();eng.pause();eng.seek(eng.t+(ev.shiftKey?1:1/(e.fps||30)))}else return;ev.stopPropagation()};
+    else if(k==='arrowleft'){ev.preventDefault();seekByKey(eng.t-(ev.shiftKey?1:1/(e.fps||30)))}else if(k==='arrowright'){ev.preventDefault();seekByKey(eng.t+(ev.shiftKey?1:1/(e.fps||30)))}else return;ev.stopPropagation()};
   document.addEventListener('keydown',key,true);
   function refreshAll(){refreshProps();caplist();ovui();offlineUi();R('canvas').value=['1920x1080','1280x720','854x480','1080x1080','1080x1920'].includes(e.W+'x'+e.H)?e.W+'x'+e.H:'auto';R('fi').checked=!!e.fadeIn;R('fo').checked=!!e.fadeOut;R('muteall').checked=!!e.muteVideo;R('ofps').value=e.fps?String(e.fps):'';showFx()}
   // 9.8: true when the timeline is anything other than the untouched recording, so Save renders the edit.
@@ -950,7 +1087,9 @@ function mount(host,it,api){css();HK=api;
   {let rid=null;const fi=R('relinkfile');R('offrow').addEventListener('click',ev=>{const b=ev.target.closest('[data-relink]');if(!b||!ready)return;rid=b.dataset.relink;const s=e.srcs.find(x=>x.id===rid);fi.accept=s&&s.kind==='audio'?'audio/*,video/*':'video/*';fi.click()});
     fi.onchange=()=>{const f=fi.files[0];fi.value='';if(f&&rid)relink(rid,f)}}
   // ----- start up -----
-  (async()=>{try{
+  // Project metadata can appear before embedded sources and the playback engine.
+  // Export callers must wait for the same initialization as the interactive editor.
+  const initialized=(async()=>{try{
     rt.src.s0={url:it.url,blob:it.blob};const meta=await loadMeta(it.url);if(dead)return;Object.assign(rt.src.s0,{dur:meta.dur,w:meta.w,h:meta.h});
     e=ensureProject(it,meta);for(const k of Object.keys(it._edBlobs))if(!e.srcs.some(s=>s.id===k))delete it._edBlobs[k];
     for(const s of e.srcs){let url=null,blob=null;
@@ -962,14 +1101,17 @@ function mount(host,it,api){css();HK=api;
     offlineSync();{const gone=offlineSrcs().map(s=>s.name||'a clip');if(gone.length)toast('Some media could not be found: '+gone.join(', ')+'. Its clips are kept offline. Use Relink in the Crop tab to find the file.',9000)}
     if(dead)return;eng=makeEngine({e,rt});eng.onTick(onTick);eng.onEnd(()=>{playRange=null;if(rec)rec.mr.stop()});sizePrev();inT=0;outT=D();ready=true;refreshAll();
     for(const s of e.srcs){const r=rt.src[s.id];if(r&&r.blob&&!r.peaks)computePeaks(r.blob).then(p=>{if(p)r.peaks=p})}
-    if(dead){eng.destroy();return}await eng.seek(0);
+    if(dead){eng.destroy();return}await eng.seek(0);return true;
   }catch(err){if(!dead)toast(err.message||String(err))}})();
+  async function whenReady(){
+    if(!await initialized||dead||!eng)throw Error('The video could not be opened or was closed before export.');
+  }
   raf=requestAnimationFrame(tick);
   // 8.0: the side panel shows one view at a time (video, effects or drawing tools); the editor's toolbar buttons pick it.
-  const showPane=k=>{if(crop&&k!=='video')cropStop(true);pane=k;host.classList.toggle('vannotating',k==='tools');qa('[data-pane]').forEach(p=>p.hidden=p.dataset.pane!==k);if(k==='effects'&&e)refreshProps()};
-  return{insertClip,get time(){return eng?.t||0},pause:()=>eng?.pause(),seek:t=>eng?.seek(t),undo:()=>act.undo(),redo:()=>act.redo(),info:q('.vinfo'),video:prev,pane:k=>{if(k)showPane(k);return pane},tool:t=>{if(t!==undefined)setDrawingTool(t);return otool},destroy(){dead=true;fitObs.disconnect();cancelAnimationFrame(raf);document.removeEventListener('keydown',key,true);document.removeEventListener('pointerdown',onPtr,true);document.removeEventListener('keydown',onKey,true);document.removeEventListener('keydown',dirty,true);if(exp)exp.cancel=true;try{rec&&rec.mr.stop()}catch(_){}if(eng)eng.destroy();pasteUrls.forEach(url=>URL.revokeObjectURL(url))},saveGif:()=>run('gif'),needsRender:()=>!!(e&&eng&&(eng.hasCam()||(e.look&&(lookOf(e).layout!=='full'||lookOf(e).bg!=='black'))||isEdited())),isEdited:()=>!!(e&&eng&&isEdited()),duration:()=>D(),
+  const showPane=k=>{setPreview(false);if(crop&&k!=='video')cropStop(true);pane=k;host.classList.toggle('vannotating',k==='tools');qa('[data-pane]').forEach(p=>p.hidden=p.dataset.pane!==k);if(k==='effects'&&e)refreshProps()};
+  return{whenReady,insertClip,get time(){return eng?.t||0},pause:()=>eng?.pause(),seek:t=>eng?.seek(t),undo:()=>act.undo(),redo:()=>act.redo(),info:q('.vinfo'),video:prev,pane:k=>{if(k)showPane(k);return pane},tool:t=>{if(t!==undefined)setDrawingTool(t);return otool},destroy(){dead=true;fitObs.disconnect();cancelAnimationFrame(raf);document.removeEventListener('keydown',key,true);document.removeEventListener('pointerdown',onPtr,true);document.removeEventListener('keydown',onKey,true);document.removeEventListener('keydown',dirty,true);if(exp)exp.cancel=true;try{rec&&rec.mr.stop()}catch(_){}if(eng)eng.destroy();pasteUrls.forEach(url=>URL.revokeObjectURL(url))},saveGif:()=>run('gif'),needsRender:()=>!!(e&&eng&&(eng.hasCam()||(e.look&&(lookOf(e).layout!=='full'||lookOf(e).bg!=='black'))||isEdited())),isEdited:()=>!!(e&&eng&&isEdited()),duration:()=>D(),
     get exporting(){return !!exp}, // 10.2.0: lets the update check see that a video export is running
-    renderBlob:async(fmt='mp4')=>{if(exp)throw new Error('An export is already running.');exp={cancel:false};eng.pause();const bar=R('prog'),fill=bar.firstElementChild,stopB=q('[data-a="stop"]');bar.hidden=false;stopB.hidden=false;fill.style.width='0';
+    renderBlob:async(fmt='mp4')=>{await whenReady();if(exp)throw new Error('An export is already running.');exp={cancel:false};eng.pause();const bar=R('prog'),fill=bar.firstElementChild,stopB=q('[data-a="stop"]');bar.hidden=false;stopB.hidden=false;fill.style.width='0';
       try{return await eng.exportRun((e.W&~1)||2,(e.H&~1)||2,p=>{fill.style.width=Math.round(p*100)+'%'},exp,{fmt})}finally{exp=null;bar.hidden=true;stopB.hidden=true;try{await eng.seek(0)}catch(_){}}},grab:()=>eng?eng.snapshot(e.W,e.H):null,getProject:()=>e,
     // 10.1.7: read-only view of editor state for the automated tests
     _dbg:{get sel(){return sel},select,get inT(){return inT},get outT(){return outT},get eng(){return eng},act,get hist(){return hist.length},get rt(){return rt},get ready(){return ready}}}}

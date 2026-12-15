@@ -11,7 +11,7 @@ module.exports = function textWindow({ ipcMain, BrowserWindow, Menu, clipboard, 
   function writeDrafts() {
     clearTimeout(draftT); draftT = null;
     try {
-      const list = grabs.filter(g => !g.loading && ((g.text || '').trim() || /<img/i.test(g.html || ''))).slice(0, 40)
+      const list = grabs.filter(g => !g.loading && ((g.text || '').trim() || /<(img|table|hr)\b/i.test(g.html || ''))).slice(0, 40)
         .map(g => ({ key: g.key, name: g.name, text: g.text, html: g.html, src: g.src && g.src.length < 8e6 ? g.src : null, libId: g.libId || null, created: g.created, dirty: !!g.dirty,
           grabText: g.grabText || undefined, sideSrc: g.sideSrc && g.sideSrc.length < 8e6 ? g.sideSrc : undefined, sideText: g.sideSrc && g.sideSrc.length < 8e6 ? g.sideText || '' : undefined }));
       const f = draftsFile(), tmp = f + '.tmp'; fs.writeFileSync(tmp, JSON.stringify({ v: 1, pages: list })); fs.renameSync(tmp, f);
@@ -74,9 +74,12 @@ module.exports = function textWindow({ ipcMain, BrowserWindow, Menu, clipboard, 
     if (o.side) { const k = side(o); if (k) return k; }
     let g = (o.key && grabs.find(x => x.key === o.key)) || (o.libId && grabs.find(x => x.libId === o.libId));
     if (!g) { g = { key: 'g' + Date.now() + '-' + (++seq), created: Date.now() }; grabs.unshift(g); if (grabs.length > 40) grabs.length = 40; }
-    for (const k of ['name', 'text', 'html', 'src', 'libId']) if (o[k] !== undefined) g[k] = o[k];
-    if (g.src && !g.libId && !o.loading && typeof o.text === 'string' && o.text && g.grabText === undefined) g.grabText = o.text; // what was read, kept beside the page while the page is edited
-    g.loading = !!o.loading; g.empty = !!o.empty; if (!g.name) g.name = 'Grabbed text'; if (o.dirty !== undefined) g.dirty = !!o.dirty; if (o.libId) g.dirty = false;
+    // Reopening a library item must not discard its newer working draft.
+    if (!(o.libId && g.libId === o.libId && g.dirty)) {
+      for (const k of ['name', 'text', 'html', 'src', 'libId']) if (o[k] !== undefined) g[k] = o[k];
+      if (g.src && !g.libId && !o.loading && typeof o.text === 'string' && o.text && g.grabText === undefined) g.grabText = o.text; // what was read, kept beside the page while the page is edited
+      g.loading = !!o.loading; g.empty = !!o.empty; if (!g.name) g.name = 'Grabbed text'; if (o.dirty !== undefined) g.dirty = !!o.dirty; if (o.libId) g.dirty = false;
+    }
     keepDrafts();
     current = g; wanted = true;
     if (!tw || tw.isDestroyed()) make(); else if (loaded) { send(); if (tw.isMinimized()) tw.restore(); tw.show(); if (!o.loading) tw.focus(); }
@@ -103,10 +106,28 @@ module.exports = function textWindow({ ipcMain, BrowserWindow, Menu, clipboard, 
     else if (o?.act === 'openLink' && /^(https?:|mailto:)/i.test(String(o.url || ''))) require('electron').shell.openExternal(String(o.url));
   });
   // The window keeps main's copy of the open grab current, so switching between grabs or closing the window loses nothing.
-  ipcMain.on('te-update', (e, o) => { if (!fromTw(e)) return; const g = grabs.find(x => x.key === o?.key); if (!g) return; g.text = str(o.text, 2e6); g.html = str(o.html, 6e7); if (typeof o.name === 'string') g.name = str(o.name, 200) || 'Grabbed text'; g.dirty = !!o.dirty; keepDrafts(); });
+  ipcMain.on('te-update', (e, o) => {
+    if (!fromTw(e)) return;
+    const g = grabs.find(x => x.key === o?.key); if (!g) return;
+    g.revision = (g.revision || 0) + 1;
+    g.text = str(o.text, 2e6); g.html = str(o.html, 6e7);
+    if (typeof o.name === 'string') g.name = str(o.name, 200) || 'Grabbed text';
+    g.dirty = !!o.dirty; keepDrafts();
+  });
   ipcMain.handle('te-pick', (e, key) => { if (!fromTw(e)) return null; const g = grabs.find(x => x.key === key); if (!g) return null; current = g; return { entry: g, list: summary() }; });
   ipcMain.handle('te-forget', (e, key) => { if (!fromTw(e)) return null; const i = grabs.findIndex(x => x.key === key); if (i >= 0) grabs.splice(i, 1); if (current && current.key === key) current = grabs[0] || null; keepDrafts(); return { entry: current, list: summary() }; });
-  ipcMain.handle('te-copy', (e, text, html) => { if (!fromTw(e)) return false; const d = { text: str(text, 2e6) }; if (html) d.html = str(html, 4e6); clipboard.write(d); return true; });
+  ipcMain.handle('te-copy', async (e, text, html) => {
+    if (!fromTw(e)) return false;
+    const plain = str(text, 2e6), rich = str(html, 4e6);
+    const { ClipboardItem } = require('electron');
+    if (typeof ClipboardItem === 'function' && typeof clipboard.readHTML !== 'function') {
+      // Newer Electron commits all representations together, asynchronously.
+      const data = { 'text/plain': plain };
+      if (rich) data['text/html'] = rich;
+      await clipboard.write([new ClipboardItem(data)]);
+    } else await clipboard.write(rich ? { text: plain, html: rich } : { text: plain });
+    return true;
+  });
   ipcMain.handle('te-save-lib', (e, o) => {
     if (!fromTw(e)) throw Error('Unsupported request source');
     const w = editor(); if (!w || w.isDestroyed()) throw Error('The Saveit editor is not running.');
@@ -114,7 +135,22 @@ module.exports = function textWindow({ ipcMain, BrowserWindow, Menu, clipboard, 
     const req = { req: ++saveSeq, libId: (g && g.libId) || null, name: str(o?.name, 200) || 'Grabbed text', text: str(o?.text, 2e6), html: str(o?.html, 6e7), src: g && g.src || null };
     return new Promise((resolve, reject) => {
       const t = setTimeout(() => { pending.delete(req.req); reject(Error('The library did not answer. Try again.')); }, 20000);
-      pending.set(req.req, r => { clearTimeout(t); if (r && r.id) { if (g) { g.libId = r.id; g.name = req.name; g.text = req.text; g.html = req.html; g.dirty = false; keepDrafts(); } resolve({ id: r.id, list: summary() }); } else reject(Error(r && r.error || 'Could not save to the library.')); });
+      const revision = g?.revision;
+      pending.set(req.req, r => {
+        clearTimeout(t);
+        if (!r?.id) { reject(Error(r?.error || 'Could not save to the library.')); return; }
+        if (g) {
+          g.libId = r.id;
+          // A later te-update can arrive while the library is writing. Only
+          // mark this specific snapshot as saved. Keep any newer draft.
+          const same = g.name === req.name && g.text === req.text && g.html === req.html;
+          if (g.revision === revision || same) {
+            g.name = req.name; g.text = req.text; g.html = req.html; g.dirty = false;
+          }
+          keepDrafts();
+        }
+        resolve({ id: r.id, list: summary() });
+      });
       w.webContents.send('te-save', req);
     });
   });
@@ -139,10 +175,10 @@ module.exports = function textWindow({ ipcMain, BrowserWindow, Menu, clipboard, 
       try { out = await tw.webContents.printToPDF({ pageSize: size, landscape: p.orientation === 'landscape', printBackground: true, margins: { top: m, bottom: m, left: m, right: m },
         ...(any ? { displayHeaderFooter: true, headerTemplate: bar(he(hf.header), '', hf.num === 'tr' ? numHtml : ''), footerTemplate: bar(he(hf.footer), hf.num === 'bc' ? numHtml : '', hf.num === 'br' ? numHtml : '') } : {}) }); }
       finally { try { tw.setBackgroundColor('#16181a'); } catch (_) {} }
-    } else if (ext === 'docx') { if (!(data instanceof Uint8Array)) throw Error('Nothing to save.'); out = Buffer.from(data); }
+    } else if (ext === 'docx') { if (!(data instanceof Uint8Array)) throw Error('Nothing to save.'); out = data; }
     else if (ext === 'txt' || ext === 'md') out = '﻿' + str(data, 4e6).replace(/\r?\n/g, '\r\n');
     else out = str(data, 8e7);
-    await fs.promises.writeFile(r.filePath, out, typeof out === 'string' ? 'utf8' : undefined);
+    await require('./export-file').exportFile(r.filePath, out);
     return r.filePath;
   });
   ipcMain.on('te-print', (e, hf) => { if (!fromTw(e)) return; const o = { silent: false, printBackground: false }, h = str(hf && hf.header, 300), f = str(hf && hf.footer, 300); if (h) o.header = h; if (f) o.footer = f; tw.webContents.print(o); });

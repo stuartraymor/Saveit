@@ -4,6 +4,7 @@
 'use strict';
 const $ = id => document.getElementById(id), doc = $('doc'), wrapEl = $('docwrap');
 let entry = null, dirty = false, syncT = 0, picWanted = true;
+const savingPages = new Set();
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function textToHtml(t) { return String(t || '').split(/\r?\n/).map(l => '<div>' + (l ? esc(l) : '<br>') + '</div>').join(''); }
 function plain() { return doc.innerText.replace(/ /g, ' ').replace(/\n$/, ''); }
@@ -37,19 +38,22 @@ function sanitize(html, fromOutside) {
 // ---------- state ----------
 function counts() {
   const t = plain(), w = (t.match(/\S+/g) || []).length;
-  const pg = pageSetup(), contentH = (pageDims(pg).h - pg.margin * 2) * 96, pages = Math.max(1, Math.ceil((doc.scrollHeight / zoomF() - pg.margin * 2 * 96 - 1) / contentH));
+  // scrollHeight is already in CSS pixels at the document's own zoom.
+  const pg = pageSetup(), padding = Math.round(pg.margin * 96) * 2, contentH = Math.round(pageDims(pg).h * 96) - padding;
+  const pages = Math.max(1 + doc.querySelectorAll('.pgbreak').length, Math.ceil((doc.scrollHeight - padding - 1) / contentH));
   $('counts').textContent = `${w} word${w === 1 ? '' : 's'} · ${t.length} character${t.length === 1 ? '' : 's'} · ${pages} page${pages === 1 ? '' : 's'}`;
   const has = !!t.trim() || !!doc.querySelector('img,table,hr');
-  $('copyAll').disabled = !t.trim(); $('saveLib').disabled = !has || !!(entry && entry.loading);
+  $('copyAll').disabled = !t.trim(); $('saveLib').disabled = !has || !!(entry && (entry.loading || savingPages.has(entry.key)));
 }
 function stateLabel() {
   const s = $('state'), b = $('saveLib'); if (!entry) { s.textContent = ''; return; }
-  if (entry.libId && !dirty) { s.className = 'saved'; s.textContent = 'Saved in the library'; b.textContent = 'Saved ✓'; }
+  if (savingPages.has(entry.key)) { s.className = ''; s.textContent = 'Saving to the library…'; b.textContent = 'Saving…'; }
+  else if (entry.libId && !dirty) { s.className = 'saved'; s.textContent = 'Saved in the library'; b.textContent = 'Saved ✓'; }
   else if (entry.libId) { s.className = 'unsaved'; s.textContent = 'Changes not saved to the library'; b.textContent = 'Save changes'; }
   else { s.className = ''; s.textContent = 'Not saved to the library · kept in Recent pages'; b.textContent = 'Save to library'; }
 }
 function sync() { clearTimeout(syncT); syncT = setTimeout(syncNow, 400); }
-function syncNow() { clearTimeout(syncT); if (entry && !entry.loading) window.te.update({ key: entry.key, text: plain(), html: cleanHtml(), name: $('name').value, dirty }); }
+function syncNow() { clearTimeout(syncT); if (entry && !entry.loading) window.te.update({ key: entry.key, text: plain(), html: cleanHtml(true), name: $('name').value, dirty }); }
 function changed() { dirty = true; counts(); stateLabel(); sync(); }
 function fillHist(list) {
   const h = $('hist'); h.innerHTML = list.map(g => `<option value="${esc(g.key)}">${esc(new Date(g.created).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))} · ${g.libId ? '★ ' : ''}${esc(g.name && g.name !== 'Grabbed text' && g.name !== 'New page' ? g.name : (g.preview || g.name || '(empty)'))}</option>`).join('');
@@ -75,19 +79,40 @@ window.te.onSide(d => {
 function sidePick() { const b = $('gtText'), a = b.selectionStart, z = b.selectionEnd; return z > a ? b.value.slice(a, z) : b.value; }
 $('gtCopy').onclick = async () => { const t = sidePick(); if (!t.trim()) return; try { await window.te.copy(t, ''); toast('Grabbed text copied. Paste it anywhere.'); } catch (e) { toast('Copy failed: ' + errMsg(e)); } };
 $('gtInsert').onclick = () => { const t = sidePick(); if (!t.trim()) return; if (!keptRange || !doc.contains(keptRange.startContainer)) { doc.focus(); caretToEnd(); saveSel(); } insertHtml(t.includes('\n') ? textToHtml(t) : esc(t)); toast('Text added to the page'); };
-$('gtInsPic').onclick = async () => { const src = sideSrc(); if (!src) return; try { const blob = await (await fetch(src)).blob(); if (!keptRange || !doc.contains(keptRange.startContainer)) { doc.focus(); caretToEnd(); saveSel(); } await insertImageFiles([new File([blob], 'Grabbed picture.png', { type: blob.type || 'image/png' })]); } catch (e) { toast('Could not add the picture: ' + errMsg(e), 5000); } };
+$('gtInsPic').onclick = async () => {
+  const src = sideSrc(), owner = entry; if (!src) return;
+  try {
+    const blob = await (await fetch(src)).blob();
+    if (entry !== owner) return;
+    if (!keptRange || !doc.contains(keptRange.startContainer)) { doc.focus(); caretToEnd(); saveSel(); }
+    await insertImageFiles([new File([blob], 'Grabbed picture.png', { type: blob.type || 'image/png' })]);
+  } catch (e) { toast('Could not add the picture: ' + errMsg(e), 5000); }
+};
 const PAGE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>';
 function brand() { $('brandName').textContent = isGrab() ? 'Grab Text' : 'Page'; $('brandIcon').innerHTML = isGrab() ? 'T' : PAGE_ICON; document.title = ($('name').value || (isGrab() ? 'Grabbed text' : 'Page')) + ' · Saveit'; }
 function load(d) {
   if (!d || !d.entry) return; hideImgSel(); entry = d.entry; dirty = !!entry.dirty; $('name').value = entry.name || 'Page';
   doc.innerHTML = entry.html ? sanitize(entry.html) : textToHtml(entry.text); $('loading').hidden = !entry.loading; doc.contentEditable = entry.loading ? 'false' : 'true';
+  const marker = doc.querySelector('.pgset[data-size]');
+  sheet = marker ? checkedSetup(marker.dataset) : defaultSetup();
+  if (marker && marker.dataset.layoutOnly) marker.remove();
+  applyPage();
   const b = $('banner'); b.hidden = !entry.empty; b.textContent = entry.empty ? 'No text was found in that area. Try Grab again with a tighter box around clear text, or type it in yourself.' : '';
   $('picImg').classList.remove('full'); fillSide(); if (typeof pageLoaded === 'function') pageLoaded();
   showPic(); brand(); fillHist(d.list || []); counts(); stateLabel(); closeFind(true);
   if (!entry.loading) { doc.focus(); if (isGrab() && !entry.libId) selectAll(); else caretToEnd(); }
   document.body.dataset.state = entry.loading ? 'loading' : 'ready';
 }
-window.te.onLoad(load);
+window.te.onLoad(d => {
+  // A page may also be opened from the main editor before the debounce fires.
+  if (entry && dirty && !entry.loading) {
+    syncNow();
+    if (d?.entry?.key === entry.key && d.entry.libId) {
+      toast('This page has changes that have not been saved to the library.'); return;
+    }
+  }
+  load(d);
+});
 function selectAll() { const r = document.createRange(); r.selectNodeContents(doc); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
 function caretToEnd() { const r = document.createRange(); r.selectNodeContents(doc); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
 doc.addEventListener('input', () => { changed(); if (selImg && !selImg.isConnected) hideImgSel(); });
@@ -215,7 +240,30 @@ doc.addEventListener('click', e => {
 // ---------- page setup ----------
 const PAGE_SIZES = { letter: [8.5, 11], a4: [8.27, 11.69], legal: [8.5, 14], executive: [7.25, 10.5], tabloid: [11, 17], a3: [11.69, 16.54], a5: [5.83, 8.27] };
 const okMargin = m => Number.isFinite(m) && m >= 0.25 && m <= 3; // 10.5.3: any margin from 0.25 to 3 in (was three fixed choices)
-function pageSetup() { let p = {}; try { p = JSON.parse(localStorage.getItem('saveit-page') || '{}'); } catch (_) {} return { size: PAGE_SIZES[p.size] ? p.size : 'letter', orientation: p.orientation === 'landscape' ? 'landscape' : 'portrait', margin: okMargin(+p.margin) ? Math.round(+p.margin * 100) / 100 : 1 }; }
+let sheet = null;
+function checkedSetup(p) {
+  const size = Object.hasOwn(PAGE_SIZES, p?.size) ? p.size : 'letter';
+  // A 3-inch margin on A5 would leave a negative printable width.
+  const max = Math.floor((Math.min(...PAGE_SIZES[size]) - 0.5) * 50) / 100;
+  const margin = okMargin(+p?.margin) ? Math.min(max, Math.round(+p.margin * 100) / 100) : 1;
+  return { size, orientation: p?.orientation === 'landscape' ? 'landscape' : 'portrait', margin };
+}
+function defaultSetup() {
+  let p;
+  try { p = JSON.parse(localStorage.getItem('saveit-page')); } catch (_) {}
+  return checkedSetup(p);
+}
+function pageSetup() { return sheet || defaultSetup(); }
+// Save layout with the page, without putting an extra block in the editable
+// DOM. Older pages without layout metadata inherit the user's defaults.
+function markLayout(root, p) {
+  let marker = root.querySelector('.pgset');
+  if (!marker) {
+    marker = document.createElement('div'); marker.className = 'pgset'; marker.contentEditable = 'false';
+    marker.dataset.layoutOnly = '1'; root.prepend(marker);
+  }
+  Object.assign(marker.dataset, p);
+}
 function pageDims(p) { const [w, h] = PAGE_SIZES[p.size]; return p.orientation === 'landscape' ? { w: h, h: w } : { w, h }; }
 function applyPage(p) {
   p = p || pageSetup(); const d = pageDims(p);
@@ -225,13 +273,20 @@ function applyPage(p) {
   { const sel = $('pgMargin'); sel.querySelectorAll('[data-own]').forEach(o => o.remove()); if (![...sel.options].some(o => +o.value === p.margin)) { const o = document.createElement('option'); o.value = String(p.margin); o.textContent = `Custom (${p.margin} in)`; o.dataset.own = '1'; sel.insertBefore(o, sel.querySelector('[value=custom]')); } sel.value = String(p.margin); }
   counts();
 }
-function setPage(ch) { const p = Object.assign(pageSetup(), ch); try { localStorage.setItem('saveit-page', JSON.stringify(p)); } catch (_) {} applyPage(p); }
+function setPage(ch) {
+  const old = pageSetup(), requested = { ...old, ...ch };
+  sheet = checkedSetup(requested);
+  if (sheet.margin < requested.margin) toast('Margins reduced to ' + sheet.margin + ' in to fit the page.', 4000);
+  try { localStorage.setItem('saveit-page', JSON.stringify(sheet)); } catch (_) {}
+  applyPage();
+  if (sheet.size !== old.size || sheet.orientation !== old.orientation || sheet.margin !== old.margin) changed();
+}
 $('pgSize').onchange = e => setPage({ size: e.target.value });
 $('pgOrient').onchange = e => setPage({ orientation: e.target.value });
 $('pgMargin').onchange = async e => {
   if (e.target.value !== 'custom') { setPage({ margin: +e.target.value }); return; }
   const cur = pageSetup(), v = await ask('Custom margins', [{ id: 'm', label: 'Margin on every side, in inches (0.25 to 3)', value: String(cur.margin) }], 'Apply');
-  const m = v ? parseFloat(String(v.m).replace(',', '.')) : NaN;
+  const m = v ? Number(String(v.m).replace(',', '.')) : NaN;
   if (v && !okMargin(m)) toast('Type a margin between 0.25 and 3 inches.', 4000);
   setPage({ margin: okMargin(m) ? Math.round(m * 100) / 100 : cur.margin });
 };
@@ -352,12 +407,47 @@ $('wcBtn').onclick = () => {
 
 // ---------- find and replace ----------
 let hits = [], hitI = -1;
-function findAll() { hits = []; hitI = -1; const q = $('fq').value; if (!q) { $('findCount').textContent = ''; return; } const cs = $('fcase').checked, needle = cs ? q : q.toLowerCase(), w = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) { const s = cs ? n.data : n.data.toLowerCase(); let i = 0; while ((i = s.indexOf(needle, i)) >= 0) { hits.push({ n, i, len: q.length }); i += q.length; } } $('findCount').textContent = hits.length ? `${hits.length} found` : 'Not found'; }
+// Search the text of a paragraph across bold, links and other inline runs,
+// without joining adjacent cells or changing generated text such as a TOC.
+function pageMatches(root, q) {
+  const found = [], pattern = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $('fcase').checked ? 'gu' : 'giu');
+  let text = '', runs = [];
+  function flush() {
+    let first = 0;
+    for (const m of text.matchAll(pattern)) {
+      const end = m.index + m[0].length;
+      while (runs[first].end <= m.index) first++;
+      let last = first;
+      while (runs[last].end < end) last++;
+      found.push({ n: runs[first].n, i: m.index - runs[first].start, endNode: runs[last].n, end: end - runs[last].start, runs, first, last });
+    }
+    text = ''; runs = [];
+  }
+  function visit(el) {
+    if (el.nodeType === 3) {
+      if (el.data) { const start = text.length; text += el.data; runs.push({ n: el, start, end: text.length }); }
+      return;
+    }
+    if (el.nodeType !== 1) return;
+    if (el.contentEditable === 'false' || el.matches('br,hr,img,input')) { flush(); return; }
+    const block = el.matches('div,p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td,th,section,article');
+    if (block) flush();
+    for (const child of el.childNodes) visit(child);
+    if (block) flush();
+  }
+  for (const child of root.childNodes) visit(child);
+  flush(); return found;
+}
+function findAll() {
+  const q = $('fq').value;
+  hitI = -1; hits = q ? pageMatches(doc, q) : [];
+  $('findCount').textContent = !q ? '' : hits.length ? `${hits.length} found` : 'Not found';
+}
 function goHit(dir) {
   findAll(); if (!hits.length) return; const s = getSelection(); let from = 0;
   if (s.rangeCount && doc.contains(s.anchorNode)) { const r = s.getRangeAt(0); from = hits.findIndex(h => { const c = document.createRange(); c.setStart(h.n, h.i); return r.compareBoundaryPoints(Range.START_TO_START, c) < (dir > 0 ? 0 : 1); }); if (dir > 0 && from < 0) from = 0; if (dir < 0) from = (from <= 0 ? hits.length : from) - 1; } else if (dir < 0) from = hits.length - 1;
   if (dir > 0 && s.rangeCount && !s.isCollapsed && from >= 0) { const h = hits[from], r = s.getRangeAt(0); if (r.startContainer === h.n && r.startOffset === h.i) from = (from + 1) % hits.length; }
-  hitI = from; const h = hits[hitI], r = document.createRange(); r.setStart(h.n, h.i); r.setEnd(h.n, h.i + h.len); s.removeAllRanges(); s.addRange(r); (h.n.parentElement || doc).scrollIntoView({ block: 'nearest' }); $('findCount').textContent = `${hitI + 1} of ${hits.length}`;
+  hitI = from; const h = hits[hitI], r = document.createRange(); r.setStart(h.n, h.i); r.setEnd(h.endNode, h.end); s.removeAllRanges(); s.addRange(r); (h.n.parentElement || doc).scrollIntoView({ block: 'nearest' }); $('findCount').textContent = `${hitI + 1} of ${hits.length}`;
 }
 function openFind(rep) { showTab('tools'); $('findBar').hidden = false; const t = selText(); if (t && !t.includes('\n')) $('fq').value = t; (rep && $('fq').value ? $('fr') : $('fq')).focus(); $('fq').select(); findAll(); }
 function closeFind(silent) { $('findBar').hidden = true; if (!silent) doc.focus(); }
@@ -366,7 +456,37 @@ $('findBtn').onclick = () => $('findBar').hidden ? openFind(false) : closeFind()
 $('fq').oninput = findAll; $('fcase').onchange = findAll; $('fnext').onclick = () => goHit(1); $('fprev').onclick = () => goHit(-1);
 $('fq').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); goHit(e.shiftKey ? -1 : 1); } }; $('fr').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('frep').click(); } };
 $('frep').onclick = () => { if (!selIsHit()) { goHit(1); return; } doc.focus(); document.execCommand('insertText', false, $('fr').value); changed(); goHit(1); };
-$('frepAll').onclick = () => { findAll(); const n = hits.length; if (!n) return; for (let k = hits.length - 1; k >= 0; k--) { const h = hits[k], r = document.createRange(); r.setStart(h.n, h.i); r.setEnd(h.n, h.i + h.len); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.execCommand('insertText', false, $('fr').value); } changed(); findAll(); toast(`Replaced ${n}`); };
+$('frepAll').onclick = () => {
+  findAll(); if (!hits.length) return;
+  // Replace the affected blocks with one native edit so Undo restores them
+  // together. Keep the surrounding page settings and untouched blocks intact.
+  const top = n => { while (n.parentNode !== doc) n = n.parentNode; return n; };
+  const r = document.createRange(), copy = document.createElement('div');
+  const first = hits[0].n, last = hits.at(-1).endNode;
+  // Editing through the closing boundary of a paragraph can make Chromium
+  // merge the following row into it. Keep that boundary out of the edit.
+  if (first === last) r.selectNodeContents(first);
+  else if (blockOf(first) && blockOf(first) === blockOf(last)) r.selectNodeContents(blockOf(first));
+  else {
+    r.setStartBefore(top(first));
+    const tail = top(last);
+    if (tail.nextSibling && tail.matches?.('div,p,h1,h2,h3,h4,h5,h6,pre')) r.setEnd(tail, tail.childNodes.length);
+    else r.setEndAfter(tail);
+  }
+  copy.append(r.cloneContents());
+  const edits = pageMatches(copy, $('fq').value);
+  for (const h of edits.reverse()) {
+    let rest = $('fr').value;
+    for (let j = h.first; j <= h.last; j++) {
+      const node = h.runs[j].n, start = j === h.first ? h.i : 0, end = j === h.last ? h.end : node.length;
+      const part = j === h.last ? rest : rest.slice(0, end - start);
+      node.replaceData(start, end - start, part); rest = rest.slice(part.length);
+    }
+  }
+  const s = getSelection(); doc.focus(); s.removeAllRanges(); s.addRange(r);
+  if (!document.execCommand('insertHTML', false, copy.innerHTML)) { toast('Could not replace the matches.'); return; }
+  changed(); findAll(); toast(`Replaced ${edits.length}`);
+};
 
 // ---------- pictures: insert, drop, paste ----------
 const contentW = () => doc.clientWidth - (parseFloat(getComputedStyle(doc).paddingLeft) || 0) - (parseFloat(getComputedStyle(doc).paddingRight) || 0);
@@ -383,9 +503,24 @@ async function fileToDataUrl(file) {
 }
 async function insertImageFiles(files) {
   const pics = files.filter(f => /^image\//.test(f.type)); if (!pics.length) return false;
-  const parts = [];
-  for (const f of pics) { try { const d = await fileToDataUrl(f); const w = Math.min(d.w, Math.round(contentW())); parts.push(`<img src="${d.url}" style="width:${w}px" alt="${esc(f.name.replace(/\.[^.]+$/, ''))}"`); } catch (e) { toast(errMsg(e), 5000); } }
-  if (parts.length) { restoreSel(); document.execCommand('insertHTML', false, parts.map((h, i) => h + (i === parts.length - 1 ? ' data-pick="1">' : '>')).join('')); changed(); const last = doc.querySelector('img[data-pick]'); if (last) { last.removeAttribute('data-pick'); if (parts.length === 1) setTimeout(() => selectImg(last), 30); } }
+  const parts = [], owner = entry, target = keptRange?.cloneRange();
+  for (const f of pics) {
+    try {
+      const d = await fileToDataUrl(f);
+      if (entry !== owner) { toast('Page changed. Return to the original page to insert the picture.'); return false; }
+      const w = Math.min(d.w, Math.round(contentW()));
+      parts.push(`<img src="${d.url}" style="width:${w}px" alt="${esc(f.name.replace(/\.[^.]+$/, ''))}"`);
+    } catch (e) { toast(errMsg(e), 5000); }
+  }
+  if (parts.length && entry === owner) {
+    if (target && doc.contains(target.commonAncestorContainer)) keptRange = target;
+    restoreSel(); document.execCommand('insertHTML', false, parts.map((h, i) => h + (i === parts.length - 1 ? ' data-pick="1">' : '>')).join('')); changed();
+    const last = doc.querySelector('img[data-pick]');
+    if (last) {
+      last.removeAttribute('data-pick');
+      if (parts.length === 1) setTimeout(() => { if (entry === owner && doc.contains(last)) selectImg(last); }, 30);
+    }
+  }
   return true;
 }
 addEventListener('dragover', e => { const files = [...(e.dataTransfer?.items || [])].some(i => i.kind === 'file'); if (!files) { if (!doc.contains(e.target)) { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; } return; } e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; doc.classList.toggle('dropping', doc.contains(e.target)); });
@@ -581,36 +716,55 @@ addEventListener('keydown', e => {
 });
 
 // ---------- copy, save, open, print ----------
-function cleanHtml() { const c = doc.cloneNode(true); c.querySelectorAll('mark.hit').forEach(m => m.replaceWith(...m.childNodes)); c.querySelectorAll('[data-pick]').forEach(m => m.removeAttribute('data-pick')); return c.innerHTML; }
+function cleanHtml(withLayout = false) {
+  const c = doc.cloneNode(true);
+  c.querySelectorAll('mark.hit').forEach(m => m.replaceWith(...m.childNodes));
+  c.querySelectorAll('[data-pick]').forEach(m => m.removeAttribute('data-pick'));
+  if (withLayout) markLayout(c, pageSetup());
+  return c.innerHTML;
+}
 async function copyAll() { const t = plain(); if (!t.trim()) return; try { await window.te.copy(t, `<div style="white-space:pre-wrap">${cleanHtml()}</div>`); toast('All the text is copied. Paste it anywhere.'); } catch (e) { toast('Copy failed: ' + errMsg(e)); } }
 $('copyAll').onclick = copyAll;
 async function saveLib() {
-  const t = plain(); if ((!t.trim() && !doc.querySelector('img,table')) || !entry) return; $('saveLib').disabled = true;
-  try { const r = await window.te.saveLib({ key: entry.key, name: $('name').value.trim() || (isGrab() ? 'Grabbed text' : 'Page'), text: t, html: cleanHtml() }); entry.libId = r.id; dirty = false; stateLabel(); fillHist(r.list || []); syncNow(); toast('Saved in the Saveit library'); }
-  catch (e) { toast(errMsg(e), 6000); } finally { counts(); }
+  if (!entry || entry.loading || savingPages.has(entry.key)) return;
+  const text = plain(); if (!text.trim() && !doc.querySelector('img,table,hr')) return;
+  const key = entry.key, rawName = $('name').value, html = cleanHtml(true);
+  const name = rawName.trim() || (isGrab() ? 'Grabbed text' : 'Page');
+  savingPages.add(key); counts(); stateLabel();
+  try {
+    const r = await window.te.saveLib({ key, name, text, html });
+    if (entry?.key !== key) return;
+    entry.libId = r.id;
+    dirty = $('name').value !== rawName || cleanHtml(true) !== html;
+    fillHist(r.list || []); syncNow();
+    toast(dirty ? 'Saved the earlier version. Save changes to include your latest edits.' : 'Saved in the Saveit library');
+  } catch (e) { toast(errMsg(e), 6000); }
+  finally { savingPages.delete(key); counts(); stateLabel(); }
 }
 $('saveLib').onclick = saveLib;
 $('saveAs').onclick = () => menu($('saveAs'), [['Word document (.docx)', () => saveFile('docx')], ['PDF (.pdf)', () => saveFile('pdf')], ['Web page (.html)', () => saveFile('html')], ['Text file (.txt)', () => saveFile('txt')]]);
 async function docxBytes() {
   // Converted from a copy at 100% zoom, so sizes are the page's real sizes
+  const title = $('name').value, hf = typeof hfGet === 'function' ? hfGet() : null;
   const p = pageSetup(), host = document.createElement('div'); host.className = 'page'; host.style.cssText = `position:fixed;left:-20000px;top:0;background:#fff;color:#111;white-space:pre-wrap;word-wrap:break-word;tab-size:6;font:11pt/1.45 "Segoe UI","Calibri",sans-serif;width:${doc.style.width};padding:${doc.style.padding}`;
   if (doc.classList.contains('nowrap')) host.style.whiteSpace = 'pre';
   host.innerHTML = cleanHtml(); host.querySelectorAll('.pgset').forEach(x => x.remove()); document.body.append(host);
-  try { await Promise.all([...host.querySelectorAll('img')].map(i => i.decode().catch(() => {}))); return await window.SaveitDocx.toDocx(host, { ...p, title: $('name').value, hf: typeof hfGet === 'function' ? hfGet() : null }); } finally { host.remove(); }
+  try { await Promise.all([...host.querySelectorAll('img')].map(i => i.decode().catch(() => {}))); return await window.SaveitDocx.toDocx(host, { ...p, title, hf }); } finally { host.remove(); }
 }
 async function saveFile(fmt) {
   const name = $('name').value.trim() || (isGrab() ? 'Grabbed text' : 'Page'); let data = null;
+  const setup = { ...pageSetup(), hf: typeof hfGet === 'function' ? hfGet() : null };
   try {
     if (fmt === 'docx') data = await docxBytes();
-    else if (fmt === 'html') { const p = pageSetup(), d = pageDims(p); data = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(name)}</title><style>@page{size:${d.w}in ${d.h}in;margin:${p.margin}in}body{font:11pt/1.45 "Segoe UI",Calibri,sans-serif;white-space:pre-wrap;max-width:${Math.round((d.w - 2 * p.margin) * 96)}px;margin:30px auto;color:#111}table{border-collapse:collapse;white-space:normal}td,th{border:1px solid #b9c0c7;padding:3px 8px;vertical-align:top}img{max-width:100%}h1{font-size:20pt}h2{font-size:16pt}h3{font-size:13pt}blockquote{margin:.3em 0 .3em 1.2em;padding-left:10px;border-left:3px solid #c5cbd1;color:#444}pre{font:10pt/1.4 Consolas,monospace;background:#f3f4f6;padding:6px 8px}ul,ol{white-space:normal}li{white-space:pre-wrap}.pgbreak{break-after:page}.colbreak{break-after:column}.pgset{display:none}h4{font-size:11.5pt;font-style:italic}.p-title{font-size:26pt;font-weight:600;line-height:1.2}.p-subtitle{font-size:14pt;color:#5a6168}.toc{white-space:normal}.toc-t{font-weight:700;font-size:13pt}.toc-2{margin-left:.3in}.toc-3{margin-left:.6in}.toc-4{margin-left:.9in}.fnotes{border-top:1px solid #a0a6ad;margin-top:24px;padding-top:6px;font-size:9.5pt}</style></head><body>${cleanHtml()}</body></html>`; }
+    else if (fmt === 'html') { const p = pageSetup(), d = pageDims(p); data = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(name)}</title><style>@page{size:${d.w}in ${d.h}in;margin:${p.margin}in}body{font:11pt/1.45 "Segoe UI",Calibri,sans-serif;white-space:pre-wrap;max-width:${Math.round((d.w - 2 * p.margin) * 96)}px;margin:30px auto;color:#111}table{border-collapse:collapse;white-space:normal}td,th{border:1px solid #b9c0c7;padding:3px 8px;vertical-align:top}img{max-width:100%}h1{font-size:20pt}h2{font-size:16pt}h3{font-size:13pt}blockquote{margin:.3em 0 .3em 1.2em;padding-left:10px;border-left:3px solid #c5cbd1;color:#444}pre{font:10pt/1.4 Consolas,monospace;background:#f3f4f6;padding:6px 8px}ul,ol{white-space:normal}li{white-space:pre-wrap}.pgbreak{break-after:page}.colbreak{break-after:column}.pgset{display:none}h4{font-size:11.5pt;font-style:italic}.p-title{font-size:26pt;font-weight:600;line-height:1.2}.p-subtitle{font-size:14pt;color:#5a6168}.toc{white-space:normal}.toc-t{font-weight:700;font-size:13pt}.toc-2{margin-left:.3in}.toc-3{margin-left:.6in}.toc-4{margin-left:.9in}.fnotes{border-top:1px solid #a0a6ad;margin-top:24px;padding-top:6px;font-size:9.5pt}</style></head><body>${cleanHtml(true)}</body></html>`; }
     else if (fmt === 'txt') data = plain();
     if (fmt === 'pdf') { hideImgSel(); closeFind(true); }
-    const p = await window.te.saveFile(name, fmt, data, { ...pageSetup(), hf: typeof hfGet === 'function' ? hfGet() : null }); if (p) toast('Saved ' + p.split(/[\\/]/).pop(), 4000);
+    const p = await window.te.saveFile(name, fmt, data, setup); if (p) toast('Saved ' + p.split(/[\\/]/).pop(), 4000);
   } catch (e) { toast('Could not save: ' + errMsg(e), 6000); }
 }
 function printPage() { hideImgSel(); window.te.print(typeof hfGet === 'function' ? hfGet() : null); }
 $('print').onclick = printPage;
-async function newPage() { syncNow(); const fresh = entry && !entry.libId && !plain().trim() && !doc.querySelector('img,table'); if (fresh) { doc.focus(); return; } await window.te.newPage({ name: 'New page' }); }
+async function newPage() { syncNow(); const fresh = entry && !entry.libId && !plain().trim() && !doc.querySelector('img,table,hr'); if (fresh) { doc.focus(); return; } await window.te.newPage({ name: 'New page' }); }
 $('newPage').onclick = newPage;
 async function openFromFile(f) {
   try {
@@ -619,9 +773,12 @@ async function openFromFile(f) {
     if (f.ext === 'docx') { const r = await window.SaveitDocx.fromDocx(bytes); html = sanitize(r.html); page = r.page; if (page && page.hf) { if (typeof hfHtml === 'function') html = hfHtml(page.hf) + html; delete page.hf; } }
     else if (f.ext === 'html' || f.ext === 'htm') { const d = new DOMParser().parseFromString(text, 'text/html'); html = sanitize(d.body ? d.body.innerHTML : text); }
     else html = textToHtml(text);
-    const empty = entry && !entry.libId && !plain().trim() && !doc.querySelector('img,table'), oldKey = entry && entry.key;
+    if (page && Object.keys(page).length) {
+      const root = document.createElement('template'); root.innerHTML = html;
+      markLayout(root.content, checkedSetup({ ...pageSetup(), ...page })); html = root.innerHTML;
+    }
+    const empty = entry && !entry.libId && !plain().trim() && !doc.querySelector('img,table,hr'), oldKey = entry && entry.key;
     syncNow(); await window.te.newPage({ name: f.name, html, text: '' });
-    if (page && Object.keys(page).length) setPage(page);
     if (empty && oldKey) window.te.forget(oldKey).then(d => d && fillHist(d.list || [])).catch(() => {});
     toast('Opened ' + f.name, 3000);
   } catch (e) { toast('Could not open ' + f.name + ': ' + errMsg(e), 7000); }
@@ -629,7 +786,7 @@ async function openFromFile(f) {
 async function openFile() { try { const f = await window.te.openFile(); if (f) await openFromFile(f); } catch (e) { toast(errMsg(e), 6000); } }
 $('openFile').onclick = openFile;
 $('closePage').onclick = async () => {
-  if (!entry) return; const has = plain().trim() || doc.querySelector('img,table');
+  if (!entry) return; const has = plain().trim() || doc.querySelector('img,table,hr');
   if (has && (!entry.libId || dirty)) { const ok = await ask('Remove this page?', null, 'Remove', `<p>${entry.libId ? 'Your latest changes are not saved to the library.' : 'This page is not saved in the library.'} Remove it from Recent pages anyway?</p>`); if (!ok) return; }
   const d = await window.te.forget(entry.key); if (d && d.entry) load(d); else { entry = null; await window.te.newPage({ name: 'New page' }); }
 };

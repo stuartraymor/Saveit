@@ -4,6 +4,7 @@ const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
 const fs = require('fs');
+const {exportFile} = require('./export-file');
 
 // SAVEIT_REVIEW_DATA points the regression suites at an isolated test profile; normal runs use the real library.
 if (process.env.SAVEIT_REVIEW_DATA) app.setPath('userData', process.env.SAVEIT_REVIEW_DATA);
@@ -35,7 +36,7 @@ function restoreWorkflowKeys(){for(const key of workflowKeys)globalShortcut.unre
 ipcMain.handle('workflow-config',e=>{mainSender33(e);return{presets:workflowConfig.presets,lastRegion}});
 ipcMain.handle('workflow-save',async(e,list)=>{mainSender33(e);if(!Array.isArray(list)||list.length>100||!list.every(p=>typeof p.id==='string'&&typeof p.name==='string'&&p.name.length<=150&&['region','window','screen'].includes(p.area)&&(!p.hotkey||typeof p.hotkey==='string'&&p.hotkey.length<=100)&&(!p.folder||workflowConfig.folders.includes(p.folder))))throw Error('Invalid preset settings');workflowConfig.presets=list;await saveWorkflowConfig();return restoreWorkflowKeys()});
 ipcMain.handle('workflow-folder',async e=>{mainSender33(e);const r=await dialog.showOpenDialog(win,{title:'Choose automatic capture save folder',properties:['openDirectory','createDirectory']});if(r.canceled||!r.filePaths[0])return null;const folder=path.resolve(r.filePaths[0]);if(!workflowConfig.folders.includes(folder))workflowConfig.folders.push(folder);await saveWorkflowConfig();return folder});
-ipcMain.handle('workflow-file',async(e,folder,name,data)=>{mainSender33(e);if(!workflowConfig.folders.includes(folder))throw Error('Choose this save folder in Workflows first.');const safe=path.basename(String(name)).replace(/[<>:"/\\|?*\x00-\x1f]/g,'-');if(!safe||!safe.endsWith('.png'))throw Error('Expected a PNG filename');const parsed=path.parse(safe);let out=path.join(folder,safe),i=2;while(fs.existsSync(out))out=path.join(folder,parsed.name+'-'+i+++parsed.ext);await fs.promises.writeFile(out,Buffer.from(data),{flag:'wx'});return out});
+ipcMain.handle('workflow-file',async(e,folder,name,data)=>{mainSender33(e);if(!workflowConfig.folders.includes(folder))throw Error('Choose this save folder in Workflows first.');const safe=path.basename(String(name)).replace(/[<>:"/\\|?*\x00-\x1f]/g,'-');if(!safe||!safe.endsWith('.png'))throw Error('Expected a PNG filename');return exportFile(path.join(folder,safe),data,{unique:true})});
 // 10.1.2: Grab Text output. Words far apart in one row are separated by a tab (a table cell, a label next to its value).
 // 10.3.12: cols = column edges found by ocrColumns; a smaller gap in front of a word that starts at a column edge is a cell break too.
 function ocrJoinRow35(w, cols = []) { const hs = w.map(a => a.rect.h).sort((a, b) => a - b), med = hs[Math.floor(hs.length / 2)], limit = Math.max(14, 1.5 * med); let t = ''; w.forEach((a, i) => { if (i) { const gap = a.rect.x - (w[i - 1].rect.x + w[i - 1].rect.w); t += gap > limit || (gap > .5 * med && cols.some(x => Math.abs(x - a.rect.x) <= Math.max(3, med * .4))) ? '\t' : ' '; } t += a.text; }); return t; }
@@ -266,6 +267,32 @@ async function liveScroll104(display, rect, horizontal) {
 const updater = require('./updater');
 updater.register({ app, ipcMain, mainSender: mainSender33, getWin: () => win, requestQuit: () => requestQuit(),
   busyReason: () => recording ? 'A recording is running. Stop it first, then install the update.' : (steps ? 'Step Capture is running. Stop it first, then install the update.' : '') });
+// Captures and the autosave queue belong to the editor renderer. Once it
+// disappears no close acknowledgement or recording completion can arrive.
+let editorGeneration = 0;
+async function recoverEditor(event, details) {
+  if (app.isQuitting || win.isDestroyed() || details.reason === 'clean-exit') return;
+  const generation = ++editorGeneration;
+  clearTimeout(quitPending); quitPending = null; quitWanted = 0;
+  const interrupted = recording || steps;
+  stopSteps(false);
+  pendingSource = null;
+  closeRecWins();
+  recording = false;
+  buildTrayMenu();
+  closeWidget();
+  const answer = await dialog.showMessageBox({
+    type: 'warning', title: 'Saveit', message: 'The Saveit editor stopped unexpectedly.',
+    detail: (interrupted ? 'Capture stopped. ' : '') +
+      'Reopen the editor to load your last saved work from the Library. Unsaved changes may be lost.',
+    buttons: ['Reopen editor', 'Quit Saveit'], defaultId: 0, cancelId: 0
+  });
+  if (app.isQuitting || win.isDestroyed() || generation !== editorGeneration) return;
+  if (answer.response === 1) { app.isQuitting = true; app.quit(); return; }
+  win.webContents.reload();
+  showWindow();
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 920, minWidth: 960, minHeight: 620,
@@ -274,6 +301,7 @@ function createWindow() {
     webPreferences: { preload: asset('preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
   });
   win.setMenu(null);
+  win.webContents.on('render-process-gone', recoverEditor);
   win.loadFile(asset('index.html'));
   win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
   win.on('close', e => { if(app.isQuitting)return;e.preventDefault();win.webContents.send('review-before-close'); });
@@ -497,7 +525,8 @@ const displayById = id => screen.getAllDisplays().find(x => x.id === id) || acti
 async function listWindowSources(size) {
   const own = new Set(BrowserWindow.getAllWindows().map(w => { try { return w.getMediaSourceId(); } catch (_) { return ''; } }));
   const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: size, fetchWindowIcons: true });
-  return sources.filter(s => !own.has(s.id) && s.name && !/^Saveit/.test(s.name) && !s.thumbnail.isEmpty());
+  // Electron can return an empty preview even when the window is capturable.
+  return sources.filter(s => !own.has(s.id) && s.name && !/^Saveit/.test(s.name));
 }
 // On Windows, request a still image at the physical DWM frame size. Video
 // capture rounds odd dimensions down to even numbers before the canvas sees them.
@@ -516,7 +545,8 @@ async function pickWindow(d) {
   const sources = await listWindowSources({ width: 720, height: 450 });
   if (!sources.length) throw new Error('No open windows were found to capture');
   const bg = await grabDisplay(d);
-  const list = sources.map(s => ({ id: s.id, name: s.name, thumb: s.thumbnail.toDataURL(), icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '' }));
+  const preview = image => image && !image.isEmpty() ? image.toDataURL() : '';
+  const list = sources.map(s => ({ id: s.id, name: s.name, thumb: preview(s.thumbnail), icon: preview(s.appIcon) }));
   return overlayWindow(d, 'picker.html', { bg: bg.resize({ width: Math.round(d.bounds.width / 2) }).toDataURL(), list });
 }
 
@@ -822,12 +852,13 @@ async function takeStep(seq) {
   if (steps) steps.busy = false; // Stop can arrive while the screenshot is being taken
 }
 
-function stopSteps() {
+function stopSteps(notify = true) {
   if (!steps) return;
   try { if (steps.helper) steps.helper.kill(); } catch (_) { }
   try { if (steps.f9) globalShortcut.unregister('F9'); } catch (_) { }
   if (steps.bar && !steps.bar.isDestroyed()) steps.bar.destroy();
   steps = null;
+  if (!notify) return;
   showWindow();
   win.webContents.send('steps-done');
 }
@@ -837,7 +868,9 @@ ipcMain.handle('steps-start', async (e, delay = 0) => {
   if (capturing) return false;
   beginCaptureUI();
   win.hide();
+  const generation = editorGeneration;
   await sleep(300 + delay * 1000);
+  if (generation !== editorGeneration) return false;
   const d = activeDisplay();
   steps = { count: 0, paused: false, busy: false, auto: false, helper: null, bar: null };
   const bar = new BrowserWindow({ x: d.workArea.x + 16, y: d.workArea.y + d.workArea.height - 72, width: 430, height: 56, frame: false, alwaysOnTop: true, skipTaskbar: true, resizable: false, hasShadow: true, show: false, backgroundColor: '#16181a',
@@ -881,17 +914,18 @@ ipcMain.on('steps-cmd', (e, c) => {
 
 // ---------- PDF export ----------
 ipcMain.handle('print-pdf', async (e, html, name, asBuffer) => {
-  const tmp = path.join(os.tmpdir(), 'saveit-' + Date.now() + '.html');
-  fs.writeFileSync(tmp, html, 'utf8');
+  mainSender33(e);
+  const tmp = path.join(os.tmpdir(), 'saveit-' + require('node:crypto').randomUUID() + '.html');
   const pw = new BrowserWindow({ show: false, webPreferences: { offscreen: false } });
   try {
+    await fs.promises.writeFile(tmp, html, {flag:'wx'});
     await pw.loadFile(tmp);
     await sleep(300);
     const pdf = await pw.webContents.printToPDF({ pageSize: 'Letter', printBackground: true, preferCSSPageSize: true });
     if (asBuffer) return pdf; // 10.0.9: Library Save builds the file itself
     const fp = await pickExport(name, ['pdf']);
     if (!fp) return null;
-    fs.writeFileSync(fp, pdf);
+    await exportFile(fp, pdf);
     return fp;
   } finally { pw.destroy(); try { fs.unlinkSync(tmp); } catch (_) { } }
 });
@@ -933,10 +967,11 @@ ipcMain.handle('save-pick', async (e, name, exts) => {
   return pickExport(name + '.' + exts[0], exts);
 });
 ipcMain.handle('save', async (e, name, buf, target) => {
+  mainSender33(e);
   const ext = (name.split('.').pop() || 'png').toLowerCase();
   const fp = target || await pickExport(name, [ext]);
   if (!fp) return null;
-  await fs.promises.writeFile(fp, Buffer.from(buf));
+  await exportFile(fp, buf);
   await rememberExport(fp, ext);
   return fp;
 });
@@ -945,9 +980,13 @@ ipcMain.handle('save', async (e, name, buf, target) => {
 ipcMain.handle('reveal-file', (e, p) => { mainSender33(e); if (typeof p === 'string' && path.isAbsolute(p) && fs.existsSync(p)) shell.showItemInFolder(p); });
 
 ipcMain.handle('save-many', async (e, files) => {
-  const r = await dialog.showOpenDialog(win, { title: 'Choose an export folder', defaultPath: path.dirname(await exportPath('capture', 'batch')), properties: ['openDirectory', 'createDirectory'] });
+  mainSender33(e);
+  const imagesOnly = files.length && files.every(f => /\.(png|jpe?g|webp|bmp)$/i.test(f.name));
+  const folder = workflowConfig.exportFolders?.batch;
+  const defaultPath = folder && fs.existsSync(folder) ? folder : app.getPath(imagesOnly ? 'pictures' : 'documents');
+  const r = await dialog.showOpenDialog(win, { title: 'Choose an export folder', defaultPath, properties: ['openDirectory', 'createDirectory'] });
   if (r.canceled || !r.filePaths[0]) return null;
-  for (const f of files) await fs.promises.writeFile(path.join(r.filePaths[0], path.basename(f.name)), Buffer.from(f.data));
+  for (const f of files) await exportFile(path.join(r.filePaths[0], path.basename(f.name)), f.data, {unique:true});
   await rememberExport(path.join(r.filePaths[0], 'capture'), 'batch');
   return r.filePaths[0];
 });
@@ -987,19 +1026,43 @@ ipcMain.handle('copy-file', async (e, name, buf) => {
 });
 
 ipcMain.handle('app-version', () => app.getVersion());
-ipcMain.handle('clipboard-read', e => {
+// App-only updates can still be running on Electron 33. Keep the legacy
+// synchronous API until those installs have been upgraded through Setup.
+const { ClipboardItem } = require('electron');
+async function writePicture(image, text) {
+  if (image.isEmpty()) throw new Error('Empty image');
+  if (typeof ClipboardItem === 'function') {
+    const data = { 'image/png': new Blob([image.toPNG()], { type: 'image/png' }) };
+    if (text !== undefined) data['text/plain'] = new Blob([text], { type: 'text/plain' });
+    await clipboard.write([new ClipboardItem(data)]);
+  } else if (text === undefined) clipboard.writeImage(image);
+  else clipboard.write({ image, text });
+  return true;
+}
+ipcMain.handle('clipboard-read', async e => {
   if (!win || e.sender !== win.webContents) throw new Error('Invalid clipboard sender');
+  if (typeof ClipboardItem === 'function') {
+    const result = { image: null, text: '' };
+    for (const item of await clipboard.read()) {
+      if (!result.image && item.types.includes('image/png')) {
+        const png = await item.getType('image/png');
+        result.image = 'data:image/png;base64,' + Buffer.from(await png.arrayBuffer()).toString('base64');
+      }
+      if (!result.text && item.types.includes('text/plain')) {
+        result.text = (await (await item.getType('text/plain')).text()).slice(0, 16000000);
+      }
+    }
+    return result;
+  }
   const image = clipboard.readImage();
   return { image: image.isEmpty() ? null : image.toDataURL(), text: clipboard.readText().slice(0, 16000000) };
 });
 ipcMain.handle('clipboard-editable', (e, url, text) => {
   if (!win || e.sender !== win.webContents || typeof text !== 'string' || text.length > 16000000 || !/^data:image\/png;base64,/.test(url)) throw new Error('Invalid clipboard data');
   const image = nativeImage.createFromDataURL(url);
-  if (image.isEmpty()) throw new Error('Empty image');
-  clipboard.write({ image, text });
-  return true;
+  return writePicture(image, text);
 });
-ipcMain.handle('copy-image', (e, dataUrl) => { clipboard.writeImage(nativeImage.createFromDataURL(dataUrl)); return true; });
+ipcMain.handle('copy-image', (e, dataUrl) => writePicture(nativeImage.createFromDataURL(dataUrl)));
 ipcMain.on('recording', (e, on) => { recording = !!on; buildTrayMenu(); });
 
 function send(mode) {
@@ -1115,17 +1178,14 @@ function ocrBlocks(words){
       fewer=Math.min(ocrRows(a).length,ocrRows(g).length);
     if(fewer>=2&&both<fewer*.5)out.push(g);else a.push(...g)}
   return out}
+const ocrWorker = require('./ocr-worker').createOcrWorker(asset('ocr.ps1'));
+app.on('will-quit', ocrWorker.close);
 async function recognize35(url){
  if(process.platform!=='win32')throw Error('Grab Text requires Windows OCR.');
  if(typeof url!=='string'||!/^data:image\/png;base64,/.test(url)||url.length>180000000)throw Error('Choose a PNG image up to 64 million pixels.');
  const img=nativeImage.createFromDataURL(url),size=img.getSize();if(img.isEmpty()||size.width*size.height>64000000)throw Error('Choose an image up to 64 million pixels.');
  const dir=await fs.promises.mkdtemp(path.join(os.tmpdir(),'saveit-ocr35-')),png=path.join(dir,'image.png');
- try{await fs.promises.writeFile(png,Buffer.from(url.split(',')[1],'base64'));const data=await new Promise((resolve,reject)=>{
- const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',asset('ocr.ps1'),'-Path',png],{windowsHide:true});let out='',err='',timedOut=false;
- const timer=setTimeout(()=>{timedOut=true;child.kill()},90000);child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');child.stdout.on('data',d=>out+=d);child.stderr.on('data',d=>err+=d);
- child.on('error',e=>{clearTimeout(timer);reject(Error('Windows text recognition could not start: '+e.message))});
- child.on('close',code=>{clearTimeout(timer);if(timedOut){reject(Error('Text recognition took too long. Select a smaller area.'));return}if(code!==0){reject(Error(/NO_ENGINE/.test(err)?'No Windows OCR language is installed. Add a language with text recognition in Windows Settings.':'Windows text recognition failed. Try a smaller area.'));return}try{resolve(JSON.parse(out.trim().replace(/^\uFEFF/,'')))}catch(e){reject(Error('Windows returned unreadable text-recognition results.'))}})
- });
+ try{await fs.promises.writeFile(png,Buffer.from(url.split(',')[1],'base64'));const data=await ocrWorker.recognize(png);
  // Merge repeated words in tile overlaps, preserving two identical lines at different positions.
  const words=[];const overlap=(a,b)=>{const w=Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x)),h=Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y));return w*h/Math.max(1,Math.min(a.w*a.h,b.w*b.h))};
  for(const [li,line] of (data.lines||[]).entries())for(const word of line.words||[]){word.line=li;const dups=words.filter(w=>overlap(w.rect,word.rect)>.65);if(!dups.length)words.push(word);

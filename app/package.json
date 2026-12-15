@@ -1,7 +1,8 @@
 {
   "name": "saveit",
   "productName": "Saveit",
-  "version": "10.5.5",
+  "version": "10.5.9",
+  "electronVersion": "45.7.0",
   "description": "Screen capture, recording and markup",
   "main": "main.js"
 }

@@ -1,3 +1,10 @@
+/* Leave room for both the effects inspector and track lanes on short displays. */
+@media(max-height:680px){
+  body.audio-workspace94 .tray{padding-block:3px}
+  body.audio-workspace94 .thumb{height:34px}
+  body.audio-workspace94 .tcell .tn{white-space:nowrap;text-overflow:ellipsis}
+  body.audio-workspace94 .a94 .a-context94{padding-block:2px}
+}
 /* Audio-only workspace: shared SaveIt colors and buttons, independently editable clips. */
 body.audio-workspace94 #rail{display:none}body.audio-workspace94 .app{grid-template-rows:auto 0 1fr auto auto}
 .awrap.a94{position:absolute;inset:0;display:grid;grid-template-columns:minmax(300px,1fr) 286px;font-size:12px;background:var(--bg);min-height:0}
