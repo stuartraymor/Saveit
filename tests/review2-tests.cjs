@@ -15,9 +15,14 @@ const {chromium}=require('playwright'),assert=require('assert/strict');
   await ev(()=>__T.openLibrary());await page.waitForSelector('#libQ');assert.equal(await page.locator('#libQ').inputValue(),'');assert.equal(await ev(()=>__T.libQuery),'');
   await page.locator('#libQ').fill('abc');assert.equal(await ev(()=>__T.libQuery),'abc');await ev(()=>document.querySelectorAll('.modal').forEach(m=>m.remove()))});
  await test('S2: the first Save of a video lists MP4, WebM and GIF',async()=>{
-  const r=await ev(async()=>{const T=__T;await QA.openVideo(1);window.bench.savePickCalls=[];window.bench.savePick=(name,exts)=>{window.bench.savePickCalls.push([...exts]);return Promise.resolve(null)};
-   await T.save();await new Promise(r=>setTimeout(r,300));return window.bench.savePickCalls[0]});
-  assert.ok(r.includes('gif'),JSON.stringify(r));assert.ok(r.includes('mp4')||r.includes('webm'),JSON.stringify(r))});
+  const data=['mp4','webm'].map(fmt=>require('node:fs').readFileSync(require('node:path').join(__dirname,'fixtures','continuous-audio-source.'+fmt)).toString('base64'));
+  const r=await ev(async files=>{
+   const T=__T,[mp4,webm]=files.map((s,i)=>new Blob([Uint8Array.from(atob(s),c=>c.charCodeAt(0))],{type:i?'video/webm':'video/mp4'}));
+   const it=T.addVideo(webm,'Paired capture');it.mp4=mp4;it.webm=webm;T.openItem(it);
+   await QA.until(()=>T.vid?._ctl?._dbg.ready);await T.vid._ctl.whenReady();
+   window.bench.savePickCalls=[];window.bench.savePick=(name,exts)=>{window.bench.savePickCalls.push([...exts]);return Promise.resolve(null)};
+   await T.save();await new Promise(r=>setTimeout(r,300));return window.bench.savePickCalls[0]},data);
+  assert.ok(r.includes('gif'),JSON.stringify(r));assert.ok(r.includes('mp4')&&r.includes('webm'),JSON.stringify(r))});
  // ---- Fill (10.1.0)
  await test('B1: Fill defaults to Similar colours 3, and one click on a grey row of the sample stays at about 13%',async()=>{
   const r=await ev(()=>{const it=__T.S.items.find(i=>i.name==='Sample capture');__T.openItem(it);__T.setTool('fill');const W=it.base.width,H=it.base.height,g=it.base.getContext('2d',{willReadFrequently:true}).getImageData(0,0,W,H);
@@ -38,14 +43,28 @@ const {chromium}=require('playwright'),assert=require('assert/strict');
   const t=await ev(()=>[...document.querySelectorAll('.toast')].map(x=>x.textContent).join('|'));assert.match(t,/That filled 100% of the picture/);assert.match(t,/Ctrl\+Z/);assert.match(t,/lower Similar colours/)});
  // ---- WebM length (10.1.1)
  const recordWebm=()=>ev(async()=>{const c=document.createElement('canvas');c.width=160;c.height=120;const g=c.getContext('2d'),stream=c.captureStream(15),mr=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8'}),chunks=[];mr.ondataavailable=e=>e.data.size&&chunks.push(e.data);
-   const done=new Promise(r=>mr.onstop=r);mr.start(250);const t0=performance.now();let n=0;const iv=setInterval(()=>{g.fillStyle='hsl('+(n++*20%360)+',70%,50%)';g.fillRect(0,0,160,120)},60);await new Promise(r=>setTimeout(r,1500));clearInterval(iv);mr.stop();await done;
+   // Start the 1.5 s interval only once the canvas is delivering pictures.
+   const done=new Promise(r=>mr.onstop=r),preview=document.createElement('video');
+   preview.muted=true;preview.srcObject=stream;
+   let n=0,t0;const iv=setInterval(()=>{g.fillStyle='hsl('+(n++*20%360)+',70%,50%)';g.fillRect(0,0,160,120)},60);
+   try{
+    await preview.play();await QA.until(()=>preview.readyState>=2&&preview.videoWidth===160,15000);
+    // MediaRecorder.start() returns before the encoder starts accepting frames.
+    // Count the recording interval from the start event, including on a cold GPU.
+    const started=new Promise((resolve,reject)=>{mr.onstart=resolve;mr.onerror=e=>reject(e.error)});
+    mr.start(100);
+    await started;
+    t0=performance.now();await new Promise(r=>setTimeout(r,1500));
+    await QA.until(()=>chunks.some(c=>c.size>0),10000);
+    mr.stop();await done;
+   }finally{clearInterval(iv);preview.srcObject=null;stream.getTracks().forEach(t=>t.stop())}
    window.__webm=new Blob(chunks,{type:'video/webm'});window.__webmMs=performance.now()-t0;return{size:window.__webm.size,ms:window.__webmMs}});
  await test('B10: MediaRecorder WebM has no length; WebmFix.fix writes it (11 bytes added) and the file still plays and seeks',async()=>{
   const rec=await recordWebm();
   const r=await ev(async()=>{const W=window.WebmFix,b=window.__webm,before=await W.duration(b),fixed=await W.fix(b,1500),after=await W.duration(fixed);
    const probe=blob=>new Promise(res=>{const v=document.createElement('video');v.muted=true;v.preload='metadata';v.src=URL.createObjectURL(blob);v.onloadedmetadata=()=>{const d=v.duration;v.currentTime=0.5;v.onseeked=()=>res({d,seeked:true});setTimeout(()=>res({d,seeked:false}),4000)};v.onerror=()=>res({d:-1,seeked:false})});
    return{before,after,grew:fixed.size-b.size,again:(await W.fix(fixed,900))===fixed,bad:(await W.fix(new Blob([new Uint8Array([1,2,3,4,5,6,7,8])]),1000)).size,playing:await probe(fixed),rawDur:(await probe(b)).d}});
-  assert.equal(r.before,0);assert.ok(Math.abs(r.after-1500)<1,'stored '+r.after);assert.equal(r.grew,11);assert.equal(r.again,true,'a file that already has a length is left alone');assert.equal(r.bad,8,'garbage is returned unchanged');
+  assert.equal(r.before,0);assert.ok(Math.abs(r.after-1500)<1,'stored '+r.after+' for '+JSON.stringify(rec));assert.equal(r.grew,11);assert.equal(r.again,true,'a file that already has a length is left alone');assert.equal(r.bad,8,'garbage is returned unchanged');
   assert.ok(Number.isFinite(r.playing.d)&&Math.abs(r.playing.d-1.5)<.05,'player duration '+r.playing.d);assert.equal(r.playing.seeked,true)});
  await test('B10: ensure() measures a WebM without a length, patches it once, and a saved older recording gets its length',async()=>{
   await recordWebm();
@@ -54,8 +73,16 @@ const {chromium}=require('playwright'),assert=require('assert/strict');
    const saved=__saved.at(-1);return{ms,same:fixed===again,grew:fixed.size-b.size,savedMs:saved?await W.duration(new Blob([saved.data])):-1,savedName:saved&&saved.name}});
   assert.ok(Math.abs(r.ms-1500)<300,'measured '+r.ms);assert.equal(r.same,true,'cached');assert.equal(r.grew,11);assert.ok(r.savedMs>1000&&r.savedMs<2200,'saved file length '+r.savedMs+' ('+r.savedName+')')});
  await test('B10: a video exported from the editor has its WebM length written',async()=>{
-  const r=await ev(async()=>{await QA.openVideo(1);let ctl=null;for(let i=0;i<40&&!(ctl=__T.vid&&__T.vid._ctl);i++)await new Promise(r=>setTimeout(r,100));/* 10.1.9: Save makes only the format asked for */const o=await ctl.renderBlob('webm');return{keys:Object.keys(o||{}),ms:o&&o.webm?await WebmFix.duration(o.webm):-1}});
-  assert.ok(r.keys.includes('webm'),'no webm: '+r.keys);assert.ok(r.ms>500&&r.ms<2500,'exported WebM length '+r.ms)});
+  // Use the measured video fixture so a delayed recording timer cannot change the requested interval.
+  const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'fixtures','continuous-audio-source.mp4')).toString('base64');
+  const r=await ev(async source=>{
+   const b=new Blob([Uint8Array.from(atob(source),ch=>ch.charCodeAt(0))],{type:'video/mp4'});
+   const item=__T.addVideo(b,'One second WebM export');item.mp4=b;__T.openItem(item);
+   await QA.until(()=>__T.vid?._ctl?._dbg.ready);
+   const ctl=__T.vid._ctl;await ctl.whenReady();
+   ctl.getProject().clips[0].b=1;ctl._dbg.eng.sync();
+   const o=await ctl.renderBlob('webm');return{keys:Object.keys(o||{}),ms:o&&o.webm?await WebmFix.duration(o.webm):-1}},source);
+  assert.ok(r.keys.includes('webm'),'no webm: '+r.keys);assert.ok(Math.abs(r.ms-1000)<50,'exported WebM length '+r.ms)});
  await test('B10: a screen recording (with a pause) is stored with its WebM length, excluding the paused time',async()=>{
   const r=await ev(async()=>{const T=__T,c=document.createElement('canvas');c.width=160;c.height=120;const g=c.getContext('2d'),stream=c.captureStream(15);let n=0;const iv=setInterval(()=>{g.fillStyle='hsl('+(n++*20%360)+',70%,50%)';g.fillRect(0,0,160,120)},60);
    const before=T.S.items.length;await T.beginRecording(stream,stream,null,null,{});await new Promise(r=>setTimeout(r,1200));T.rec.togglePause();await new Promise(r=>setTimeout(r,1200));T.rec.togglePause();await new Promise(r=>setTimeout(r,800));T.rec.stop();

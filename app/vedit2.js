@@ -26,15 +26,19 @@ const EQ_F=[60,170,310,600,1000,3000,6000,12000],EQ_L=['60','170','310','600','1
 const EQ_PRESETS={Flat:[0,0,0,0,0,0,0,0],'Voice boost':[-4,-2,0,2,4,5,2,-1],'Podcast':[-3,1,2,1,2,3,1,-2],'Bass boost':[7,5,3,0,0,0,0,0],'Treble boost':[0,0,0,0,0,2,5,7],'Reduce rumble':[-12,-6,0,0,0,0,0,0],'Phone / radio':[-12,-8,0,4,6,3,-8,-12],'Muffled':[0,0,0,-2,-5,-8,-10,-12],'Bright':[-2,-1,0,0,1,3,5,6]};
 const defFx=()=>({eq:[0,0,0,0,0,0,0,0],lc:0,hc:0,comp:0,rev:0,echo:0,echoT:.3,gain:1});
 function impulse(ac,sec){const n=Math.floor(ac.sampleRate*sec),b=ac.createBuffer(2,n,ac.sampleRate);for(let c=0;c<2;c++){const d=b.getChannelData(c);for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/n,2.4)}return b}
-function buildFx(ac){
+function buildFx(ac,fixed=null){
   const inp=ac.createGain(),out=ac.createGain(),hp=ac.createBiquadFilter(),lp=ac.createBiquadFilter(),comp=ac.createDynamicsCompressor(),mk=ac.createGain();
   hp.type='highpass';hp.frequency.value=10;hp.Q.value=.7;lp.type='lowpass';lp.frequency.value=22000;lp.Q.value=.7;
   const eq=EQ_F.map((f,i)=>{const b=ac.createBiquadFilter();b.type=i===0?'lowshelf':i===EQ_F.length-1?'highshelf':'peaking';b.frequency.value=f;b.Q.value=1.0;b.gain.value=0;return b});
   // 10.3.10: the voice effect comes first, so EQ, level control, reverb and echo below still shape the changed voice.
   const vs=root.VoiceFX?root.VoiceFX.stage(ac):null;if(vs){inp.connect(vs.input);vs.output.connect(hp)}else inp.connect(hp);let n=hp;for(const b of eq){n.connect(b);n=b}n.connect(lp);lp.connect(comp);comp.connect(mk);
   const dry=ac.createGain(),rin=ac.createGain(),conv=ac.createConvolver(),rg=ac.createGain(),dl=ac.createDelay(1.5),fb=ac.createGain(),eg=ac.createGain();
-  conv.buffer=impulse(ac,1.8);mk.connect(dry);dry.connect(out);mk.connect(rin);rin.connect(conv);conv.connect(rg);rg.connect(out);
-  mk.connect(dl);dl.connect(fb);fb.connect(dl);dl.connect(eg);eg.connect(out);fb.gain.value=.35;rg.gain.value=0;eg.gain.value=0;
+  // Preview effects can change during playback. In an offline mix the settings
+  // are fixed, so don't process a reverb or echo whose output gain is zero.
+  mk.connect(dry);dry.connect(out);
+  if(!fixed||+fixed.rev){conv.buffer=impulse(ac,1.8);mk.connect(rin);rin.connect(conv);conv.connect(rg);rg.connect(out)}
+  if(!fixed||+fixed.echo){mk.connect(dl);dl.connect(fb);fb.connect(dl);dl.connect(eg);eg.connect(out)}
+  fb.gain.value=.35;rg.gain.value=0;eg.gain.value=0;
   const offline=typeof OfflineAudioContext!=='undefined'&&ac instanceof OfflineAudioContext,T=(p,v)=>{if(offline){p.value=v;return}try{p.setTargetAtTime(v,ac.currentTime,.02)}catch(_){p.value=v}};
   return{input:inp,output:out,apply(fx){fx=Object.assign(defFx(),fx||{});if(vs)vs.set(fx.voice||null);eq.forEach((b,i)=>T(b.gain,+fx.eq[i]||0));
     T(hp.frequency,fx.lc>0?fx.lc:10);T(lp.frequency,fx.hc>0?fx.hc:22000);
@@ -150,10 +154,35 @@ function ensureProject(it,meta){let e=it.edit;
 function pack(e){return e?JSON.parse(JSON.stringify(e)):null}
 root.VEditCore={clipLen,clipEnd,total,transition,TRANS,VFX,vfxState,BGS,LAYOUTS,LOOKS,lookRects,EQ_PRESETS,defFx,ensureProject,fillDefaults};
 
+// Decode the sound and check whether this decoder already honored WebM
+// timestamps. Never stretch an imported short track to match its picture.
+async function decodeTimed(ctx,blob){
+  const bytes=await blob.arrayBuffer(),clock=root.VExport?.opusClock?.(bytes);
+  const buf=await ctx.decodeAudioData(bytes);
+  if(!clock||Math.abs(buf.duration-clock.duration)>.04)return {buf,end:buf.duration};
+  return {buf,end:clock.end,spans:clock.spans};
+}
+// Copy only the requested part of the timeline. Actual holes stay silent,
+// including when a cut starts within a gap. Adjacent runs can overlap by
+// a few samples due to clock jitter, in which case the newer packet wins.
+function copyTimed(target,source,rate,from,spans){
+  const base=Math.round(from*rate);
+  for(let i=0;i<spans.length;i++){
+    const s=spans[i],pos=Math.round(s.start*rate)-base;
+    if(pos>=target.length)break;
+    const begin=Math.round(s.input*rate)+Math.max(0,-pos),out=Math.max(0,pos);
+    const end=Math.min(source.length,begin+target.length-out,i+1<spans.length?Math.round(spans[i+1].input*rate):source.length);
+    if(end>begin)target.set(source.subarray(begin,end),out);
+  }
+}
+
 // ---------- waveform peaks ----------
-async function computePeaks(blob){try{if(!blob||blob.size>90*1048576)return null;const ac=new (window.AudioContext||window.webkitAudioContext)();let buf;try{buf=await ac.decodeAudioData(await blob.arrayBuffer())}finally{try{ac.close&&ac.close()}catch(_){}} /* 10.5.4: also closed when the video has no sound (one was left open per video) */
-  const per=40,n=Math.max(1,Math.ceil(buf.duration*per)),out=new Float32Array(n),ch=buf.getChannelData(0),step=Math.max(1,Math.floor(buf.sampleRate/per));
-  for(let i=0;i<n;i++){let m=0;const s=i*step,eEnd=Math.min(ch.length,s+step);for(let j=s;j<eEnd;j+=Math.max(1,step>>6)){const a=Math.abs(ch[j]);if(a>m)m=a}out[i]=m}return out}catch(_){return null}}
+async function computePeaks(blob){try{if(!blob||blob.size>90*1048576)return null;const ac=new (window.AudioContext||window.webkitAudioContext)();let audio;try{audio=await decodeTimed(ac,blob)}finally{try{ac.close&&ac.close()}catch(_){}} /* 10.5.4: also closed when the video has no sound (one was left open per video) */
+  const {buf,spans}=audio,per=40,n=Math.max(1,Math.ceil(buf.duration*per)),out=new Float32Array(n),ch=buf.getChannelData(0),step=Math.max(1,Math.floor(buf.sampleRate/per));
+  for(let i=0;i<n;i++){let m=0;const s=i*step,eEnd=Math.min(ch.length,s+step);for(let j=s;j<eEnd;j+=Math.max(1,step>>6)){const a=Math.abs(ch[j]);if(a>m)m=a}out[i]=m}
+  if(!spans)return out;
+  const aligned=new Float32Array(Math.ceil(audio.end*per));
+  copyTimed(aligned,out,per,0,spans);return aligned}catch(_){return null}}
 
 // ---------- the playback / render engine ----------
 function makeEngine(P){
@@ -290,21 +319,27 @@ function makeEngine(P){
   function seekReader(id){const el=document.createElement('video');el.muted=true;el.preload='auto';el.src=rt.src[id].url;return{async at(us){await seekEl(el,us/1e6);return el.readyState>=2&&el.videoWidth?{img:el,w:el.videoWidth,h:el.videoHeight}:null},close(){try{el.removeAttribute('src');el.load()}catch(_){}}}}
   // one reader per clip, so two clips from the same recording (for example during a transition) each keep their own place
   async function readerFor(key,id,cache,readers,stats){if(readers[key])return readers[key];const tr=await trackOf(id,cache);if(!tr)stats.seek.add(id);const r=tr?VExport.frames(tr):seekReader(id);r.src=id;return readers[key]=r}
-  async function mixAudio(T,rate){const oac=new OfflineAudioContext(2,Math.max(1,Math.ceil(T*rate)),rate),bufs={};
-    const dec=id=>{if(!(id in bufs))bufs[id]=(async()=>{const b=await blobOf(id);if(!b)return null;try{return await oac.decodeAudioData(await b.arrayBuffer())}catch(_){return null}})();return bufs[id]};
+  async function mixAudio(T,rate,onMixProgress){const oac=new OfflineAudioContext(2,Math.max(1,Math.ceil(T*rate)),rate),bufs={};
+    const dec=id=>{if(!(id in bufs))bufs[id]=(async()=>{const b=await blobOf(id);if(!b)return null;try{return await decodeTimed(oac,b)}catch(_){return null}})();return bufs[id]};
     // 10.3.10: load the pitch processor into the export context before any voice effect is built, so the file sounds like the preview
     if(root.VoiceFX&&[e.master,...e.clips.map(c=>c.fx),...e.aud.map(c=>c.fx)].some(f=>f&&f.voice&&f.voice.on!==false&&root.VoiceFX.needsWorklet(f.voice.type)))await root.VoiceFX.prepare(oac);
-    const master=buildFx(oac);master.apply(e.master);const mg=oac.createGain(),out=oac.createGain();master.output.connect(mg);mg.connect(out);out.connect(oac.destination);
+    const master=buildFx(oac,e.master||{});master.apply(e.master);const mg=oac.createGain(),out=oac.createGain();master.output.connect(mg);mg.connect(out);out.connect(oac.destination);
     const curve=(node,t0,len,f)=>{const n=Math.max(2,Math.ceil(len*100)+1),cv=new Float32Array(n);for(let i=0;i<n;i++)cv[i]=f(Math.min(t0+i/100,t0+len-1e-4));node.setValueCurveAtTime(cv,t0,(n-1)/100)};
     curve(out.gain,0,T,t=>{let m=1;if(e.fadeIn&&t<.6)m=Math.min(m,t/.6);if(e.fadeOut&&T-t<.6)m=Math.min(m,Math.max(0,(T-t)/.6));return m});
-    for(const [list,isAud] of [[e.clips,false],[e.aud,true]])for(const c of list){const buf=await dec(c.src);if(!buf)continue;const sp=c.speed||1,len=clipLen(c),a0=Math.max(0,c.a),a1=Math.min(buf.duration,c.b);if(len<=0||a1<=a0)continue;
+    for(const [list,isAud] of [[e.clips,false],[e.aud,true]])for(const c of list){const audio=await dec(c.src);if(!audio)continue;const {buf,spans}=audio,sp=c.speed||1,len=clipLen(c),a0=Math.max(0,c.a),a1=Math.min(audio.end,c.b);if(len<=0||a1<=a0)continue;
       let src=buf,off=a0,dur=a1-a0;
-      if(Math.abs(sp-1)>1e-3){const i0=Math.floor(a0*buf.sampleRate),i1=Math.floor(a1*buf.sampleRate),chs=[];for(let k=0;k<buf.numberOfChannels;k++)chs.push(buf.getChannelData(k).slice(i0,i1));const st=VExport.stretch(chs,sp);
+      if(spans){
+        src=oac.createBuffer(buf.numberOfChannels,Math.max(1,Math.ceil(dur*buf.sampleRate)),buf.sampleRate);
+        for(let k=0;k<buf.numberOfChannels;k++)copyTimed(src.getChannelData(k),buf.getChannelData(k),buf.sampleRate,a0,spans);
+        off=0;
+      }
+      if(Math.abs(sp-1)>1e-3){const i0=Math.floor(off*buf.sampleRate),i1=Math.floor((off+dur)*buf.sampleRate),chs=[];for(let k=0;k<buf.numberOfChannels;k++)chs.push(src.getChannelData(k).slice(i0,i1));const st=VExport.stretch(chs,sp);
         src=oac.createBuffer(st.length,st[0].length,buf.sampleRate);st.forEach((d,k)=>src.copyToChannel(d,k));off=0;dur=Math.min(src.duration,len);await pause0()}
       const bs=oac.createBufferSource(),g=oac.createGain();bs.buffer=src;let node=bs;
-      if(c.fx&&JSON.stringify(Object.assign(defFx(),c.fx))!==JSON.stringify(defFx())){const fx=buildFx(oac);fx.apply(c.fx);bs.connect(fx.input);node=fx.output}
+      if(c.fx&&JSON.stringify(Object.assign(defFx(),c.fx))!==JSON.stringify(defFx())){const fx=buildFx(oac,c.fx);fx.apply(c.fx);bs.connect(fx.input);node=fx.output}
       node.connect(g);g.connect(master.input);curve(g.gain,c.start,len,t=>gainFor(c,t,isAud));bs.start(c.start,off,dur)}
-    return oac.startRendering()}
+    const meter=onMixProgress&&setInterval(()=>onMixProgress(Math.min(1,oac.currentTime/T)),250);
+    try{return await oac.startRendering()}finally{if(meter)clearInterval(meter)}}
   async function exportFrames(cw,ch,onProg,ctl,opts){if(!root.VExport||!VExport.ok)throw Error('This computer has no frame-by-frame encoder.');stopPlay();const T=total(e);if(T<=0)throw new Error('There is nothing on the timeline yet.');
     const fmt=opts.fmt==='webm'?'webm':'mp4',cache={},readers={},stats={seek:new Set()},prog=p=>{try{onProg&&onProg(p)}catch(_){}};
     let fps=+opts.fps||+e.fps||0;if(!fps){const s0=e.srcs.find(s=>s.self),tr=s0?await trackOf(s0.id,cache):null,f=(tr&&tr.fps)||30;fps=[24,25,30,50,60].reduce((a,b)=>Math.abs(b-f)<Math.abs(a-f)?b:a,30)}
@@ -313,7 +348,7 @@ function makeEngine(P){
     try{let vcfg=null;const cands=fmt==='mp4'?VExport.avcCodec(cw,ch,fps).map(codec=>({codec,avc:{format:'avc'}})):[{codec:'vp09.00.40.08'},{codec:'vp09.00.10.08'},{codec:'vp8'}];
       for(const c of cands){const cfg={...c,width:cw,height:ch,bitrate,framerate:fps,latencyMode:'quality'};try{if((await VideoEncoder.isConfigSupported(cfg)).supported){vcfg=cfg;break}}catch(_){}}
       if(!vcfg)throw Error('No '+fmt.toUpperCase()+' video encoder for '+cw+'×'+ch+'.');venc.configure(vcfg);prog(0);
-      const rate=48000,pcm=await mixAudio(T,rate);if(ctl&&ctl.cancel)return null;prog(.05);
+      prog(.01);const rate=48000,pcm=await mixAudio(T,rate,f=>prog(.01+.04*f));if(ctl&&ctl.cancel)return null;prog(.05);
       const cv=document.createElement('canvas');cv.width=cw;cv.height=ch;const g=cv.getContext('2d'),saved=S.targets;S.mode='export';S.xf={};
       try{for(let i=0;i<N;i++){if(ctl&&ctl.cancel)return null;if(verr)throw verr;const t=Math.min(i/fps,T-1e-4);S.t=t;
           const act=active(t),xf={},idle=Object.keys(readers).filter(k=>k!=='__cam'&&!act.some(c=>c.id===k));
@@ -359,7 +394,7 @@ body:has(.vwrap) #undoBtn,body:has(.vwrap) #redoBtn{display:none!important}
 .vside>*{flex-shrink:0}.vinfo{border-top:1px solid var(--line);padding-top:8px;margin-top:auto}.vinfo-h{font-size:11px;color:var(--muted);margin-bottom:5px}
 .vside .vrow input[type=number]{width:58px}
 @media(max-width:900px){.vwrap{flex-direction:column;overflow-y:auto}.vmain{flex:none}.vwrap .vstage{flex:none;height:140px;min-height:140px}.vside{width:auto;border-left:0;border-top:1px solid var(--line);max-height:none;overflow:visible}}
-.vstage{flex:1;min-height:110px;display:grid;place-items:center;padding:8px;overflow:hidden}
+.vstage{flex:1;min-height:136px;display:grid;place-items:center;padding:8px;overflow:hidden}
 .vbox{position:relative;display:inline-block;line-height:0;max-width:100%;max-height:100%}
 .vbox canvas.vprev{display:block;background:#000;max-width:100%;max-height:calc(100vh - 400px);min-height:120px;width:auto;height:auto}
 .vbox canvas.vov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;touch-action:none}
@@ -490,9 +525,12 @@ function mount(host,it,api){css();HK=api;
   const D=()=>Math.max(total(e||{clips:[],aud:[]}),0.1);
   const newTimedRange=(seconds=3)=>{const t0=clamp(eng.t,0,Math.max(0,D()-.1));return{t0,t1:Math.min(D(),t0+seconds)}};
   const selVfx=()=>sel&&sel.type==='vfx'?sel.ref:null,selZoom=()=>sel&&sel.type==='zoom'?sel.ref:null,zedit=()=>!!(selZoom()&&tab==='zoom'&&!crop),selOv=()=>sel&&sel.type==='ov'?sel.ref:null,selCap=()=>sel&&sel.type==='cap'?sel.ref:null,selClip=()=>sel&&(sel.type==='clip'||sel.type==='aud')?sel.ref:null;
-  const snap=()=>{hist.push(JSON.stringify(e));if(hist.length>100)hist.shift();fut=[]};
+  // Range commands reset the markers. Save those markers with the edit so
+  // Undo can restore the interval for correction without moving it on unrelated edits.
+  const historyEntry=withRange=>({project:JSON.stringify(e),range:withRange?{inT,outT}:null});
+  const snap=(withRange=false)=>{hist.push(historyEntry(withRange));if(hist.length>100)hist.shift();fut=[]};
   // 8.07: a click fires pointerdown and focus; save one undo step, not two.
-  const snapOnce=()=>{if(hist[hist.length-1]!==JSON.stringify(e))snap()};
+  const snapOnce=()=>{if(hist[hist.length-1]?.project!==JSON.stringify(e))snap()};
   const changed=()=>{vDirty=true;try{api.changed&&api.changed()}catch(_){}};
   const redraw=()=>{if(eng)eng.seek(eng.t)};
   // 8.04: keep the whole preview inside its area (the CSS cap alone let the timeline cover the bottom on smaller windows).
@@ -519,8 +557,9 @@ function mount(host,it,api){css();HK=api;
   const srcIdx=id=>Math.max(0,e.srcs.findIndex(x=>x.id===id));
   const PALETTE=['#2db3a0','#5aa2ff','#b07cf5','#f08a3c','#4cc16b','#e65f8a'];
   const ovName=o=>({arrow:'Arrow',rect:'Box',ellipse:'Circle',line:'Line',highlight:'Highlight',text:'Text',step:'Step '+(o.n||''),stamp:'Stamp',blur:'Blur'})[o.t]||'Item';
+  const timeEpsilon=1e-8,shortRange=()=>outT-inT<.1-timeEpsilon;
   let lastD=0;
-  function drawTl(){{const d=D();if(Math.abs(outT-lastD)<.02||outT>d)outT=d;if(inT>outT-.1)inT=0;lastD=d}syncRange();const dpr=devicePixelRatio||1,lay=layout();tl.style.width=Math.max(1,zoom)*100+'%';tl.style.height=lay.H+'px';const W=tl.clientWidth,H=lay.H;if(!W)return;
+  function drawTl(){{const d=D();if(Math.abs(outT-lastD)<timeEpsilon||outT>d)outT=d;if(shortRange())inT=0;lastD=d}syncRange();const dpr=devicePixelRatio||1,lay=layout();tl.style.width=Math.max(1,zoom)*100+'%';tl.style.height=lay.H+'px';const W=tl.clientWidth,H=lay.H;if(!W)return;
     if(tl.width!==Math.round(W*dpr)||tl.height!==Math.round(H*dpr)){tl.width=Math.round(W*dpr);tl.height=Math.round(H*dpr)}
     const g=tl.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
     const circ=(x,y,r,fill,stroke)=>{g.beginPath();g.arc(x,y,r,0,7);g.fillStyle=fill;g.fill();g.lineWidth=2;g.strokeStyle=stroke;g.stroke()};
@@ -635,12 +674,12 @@ function mount(host,it,api){css();HK=api;
       let skipped=0;for(const tg of targets){const c=tg.ref;if(tg.type==='clip'&&e.clips.some(o=>o!==c&&o.start<t&&clipEnd(o)>t)){skipped++;continue}if(t>c.start+MIN&&t<clipEnd(c)-MIN){const sp=c.speed||1,c2=clone(c);c2.id=newId(e,tg.type==='clip'?'c':'a');c2.a=c.a+(t-c.start)*sp;c2.start=t;c2.afi=0;c2.trans={type:'none'};c.b=c2.a;c.afo=0;(tg.type==='clip'?e.clips:e.aud).push(c2);n++}}
       if(!n){hist.pop();toast(skipped?'The playhead is inside a transition. Move it outside the change between clips to split.':'Move the playhead inside a clip first.');return}eng.sync();redraw();changed()},
     del(){doDelete(false)},delgap(){doDelete(true)},
-    trimstart(){if(inT<MIN){toast('Move the In marker past the beginning first.');return}snap();removeSpan(0,inT);inT=0;outT=D();sel=null;playRange=null;eng.pause();eng.sync();eng.t=0;redraw();refreshAll();changed()},
-    trimend(){if(D()-outT<MIN){toast('Move the Out marker before the end first.');return}snap();removeSpan(outT,total(e)+1e5);inT=0;outT=D();sel=null;playRange=null;eng.pause();eng.sync();eng.t=Math.min(eng.t,D());redraw();refreshAll();changed()},
-    cut(){if(outT-inT<.1||(inT<=MIN&&outT>=D()-MIN)){toast('Set In (I) and Out (O) around the part to remove first.');return}snap();removeSpan(inT,outT);inT=0;outT=D();sel=null;eng.sync();eng.t=Math.min(eng.t,D());redraw();refreshAll();changed();toast('Middle removed. The remaining parts joined together.')},
-    trim(){if(outT-inT<.1||(inT<=MIN&&outT>=D()-MIN)){toast('Set In (I) and Out (O) around the part to keep first.');return}snap();removeSpan(outT,total(e)+1e5);removeSpan(0,inT);inT=0;outT=D();sel=null;eng.sync();eng.t=0;redraw();refreshAll();changed()},
-    undo(){const h=hist.pop();if(!h){toast('Nothing to undo.');return}fut.push(JSON.stringify(e));restore(h)},
-    redo(){const h=fut.pop();if(!h){toast('Nothing to redo.');return}hist.push(JSON.stringify(e));restore(h)},
+    trimstart(){if(inT<MIN){toast('Move the In marker past the beginning first.');return}snap(true);removeSpan(0,inT);inT=0;outT=D();sel=null;playRange=null;eng.pause();eng.sync();eng.t=0;redraw();refreshAll();changed()},
+    trimend(){if(D()-outT<MIN){toast('Move the Out marker before the end first.');return}snap(true);removeSpan(outT,total(e)+1e5);inT=0;outT=D();sel=null;playRange=null;eng.pause();eng.sync();eng.t=Math.min(eng.t,D());redraw();refreshAll();changed()},
+    cut(){if(shortRange()||(inT<=MIN&&outT>=D()-MIN)){toast('Set In (I) and Out (O) around the part to remove first.');return}snap(true);eng.pause();playRange=null;removeSpan(inT,outT);inT=0;outT=D();sel=null;eng.sync();eng.t=Math.min(eng.t,D());redraw();refreshAll();changed();toast('Middle removed. The remaining parts joined together.')},
+    trim(){if(shortRange()||(inT<=MIN&&outT>=D()-MIN)){toast('Set In (I) and Out (O) around the part to keep first.');return}snap(true);eng.pause();playRange=null;removeSpan(outT,total(e)+1e5);removeSpan(0,inT);inT=0;outT=D();sel=null;eng.sync();eng.t=0;redraw();refreshAll();changed()},
+    undo(){const h=hist.pop();if(!h){toast('Nothing to undo.');return}fut.push(historyEntry(h.range));restore(h)},
+    redo(){const h=fut.pop();if(!h){toast('Nothing to redo.');return}hist.push(historyEntry(h.range));restore(h)},
     dupclip(){const c=selClip();if(!c){toast('Click a clip on the timeline first.');return}snap();const ty=sel.type,len=clipLen(c),end=clipEnd(c),list=ty==='clip'?e.clips:e.aud;
       for(const x of list)if(x!==c&&x.start>=end-1e-6)x.start+=len;if(ty==='clip')for(const x of [...e.aud,...e.caps,...e.ovs,...e.zooms,...e.vfx]){if(x.start!=null){if(x.start>=end-1e-6)x.start+=len}else if(x.t0>=end-1e-6){x.t0+=len;x.t1+=len}}
       const d=clone(c);d.id=newId(e,ty==='clip'?'c':'a');d.start=end;if(d.trans)d.trans={type:'none'};list.push(d);eng.sync();select(ty,d);redraw();changed();toast('Duplicated. The copy is right after the original.')},
@@ -666,10 +705,10 @@ function mount(host,it,api){css();HK=api;
     apply(){run('video')},gif(){run('gif')},stop(){if(exp)exp.cancel=true}};
   // 10.1.7: Undo/Redo keep the selection (found again by id) and the In–Out range
   const SEL_LIST={clip:'clips',aud:'aud',cap:'caps',zoom:'zooms',vfx:'vfx',ov:'ovs'};
-  function restore(h){const st=sel?.type,key=st&&SEL_LIST[st],sid=sel&&(sel.ref.id!=null?sel.ref.id:null),sidx=key?e[key].indexOf(sel.ref):-1,i0=inT,o0=outT,atEnd=Math.abs(outT-D())<.02;
-    for(const k of Object.keys(e))delete e[k];Object.assign(e,JSON.parse(h));fillDefaults(e);
+  function restore(h){const st=sel?.type,key=st&&SEL_LIST[st],sid=sel&&(sel.ref.id!=null?sel.ref.id:null),sidx=key?e[key].indexOf(sel.ref):-1,i0=h.range?.inT??inT,o0=h.range?.outT??outT,atEnd=!h.range&&Math.abs(outT-D())<timeEpsilon;
+    for(const k of Object.keys(e))delete e[k];Object.assign(e,JSON.parse(h.project));fillDefaults(e);
     let ref=null;if(key){const l=e[key];ref=sid!=null?l.find(x=>x.id===sid):l[sidx]}sel=ref?{type:st,ref}:null;
-    eng.sync();eng.refreshFx();sizePrev();outT=atEnd?D():Math.min(o0,D());inT=Math.min(i0,Math.max(0,outT-.1));refreshAll();changed()}
+    eng.sync();eng.refreshFx();sizePrev();lastD=D();outT=atEnd?D():Math.min(o0,D());inT=Math.min(i0,Math.max(0,outT-.1));refreshAll();changed()}
   function doDelete(keepGap){if(!sel){toast('Click something on the timeline first.');return}snap();const r=sel.ref,ty=sel.type;
     if(ty==='clip'){const s0=r.start,end=clipEnd(r);e.clips=e.clips.filter(c=>c!==r);if(!keepGap){/* 10.3.10: close only the part no other video clip still covers (B-roll over a main clip, a crossfade overlap) */let gs=s0;for(const c of e.clips)if(c.start<=gs+1e-6&&clipEnd(c)>gs)gs=clipEnd(c);const nx=e.clips.filter(c=>c.start>gs-1e-6).map(c=>c.start),ge=Math.min(end,...nx);
       if(ge-gs>1e-6)removeSpan(gs,ge)}
@@ -903,7 +942,25 @@ function mount(host,it,api){css();HK=api;
   R('ofs').onchange=()=>{const o=selOv();if(o){snap();o.fs=clamp(+R('ofs').value||24,8,400);o._w=null;eng.render();changed()}};
   R('of').onchange=()=>{const o=selOv();if(o){snap();o.t1=Math.min(D(),o.t1);o.t0=clamp(+R('of').value||0,0,o.t1-.1);ovui();changed()}};R('ot2').onchange=()=>{const o=selOv();if(o){snap();o.t0=Math.min(o.t0,D()-.1);o.t1=clamp(+R('ot2').value||0,o.t0+.1,D());ovui();changed()}};
   function syncRange(){for(const [key,value] of [['in',inT],['out',outT]]){const input=R(key);if(input&&document.activeElement!==input)input.value=value.toFixed(2)}}
-  R('in').onchange=()=>{inT=clamp(+R('in').value||0,0,outT-.1)};R('out').onchange=()=>{outT=clamp(+R('out').value||0,inT+.1,D())};
+  function setTypedMarker(key){
+    const value=R(key).valueAsNumber;
+    if(!Number.isFinite(value)){R(key).value=(key==='in'?inT:outT).toFixed(2);return}
+    // Match dragging a marker or using I/O. A selected clip takes priority
+    // over the markers during preview until its selection is cleared.
+    select(null);playRange=null;
+    // A replacement interval may be entered in either order. Let its first
+    // marker cross the previous range instead of truncating what was typed.
+    if(key==='in'){
+      if(value>outT-.1+timeEpsilon&&value<=D()-.1+timeEpsilon)outT=D();
+      inT=clamp(value,0,outT-.1);
+    }else{
+      if(value<inT+.1-timeEpsilon&&value>=.1)inT=0;
+      outT=clamp(value,inT+.1,D());
+    }
+    syncRange();
+    R(key).value=(key==='in'?inT:outT).toFixed(2)
+  }
+  R('in').onchange=()=>setTypedMarker('in');R('out').onchange=()=>setTypedMarker('out');
   host.addEventListener('keydown',x=>{if(x.target.matches('input,select,textarea'))x.stopPropagation()});
   // ----- export -----
   async function run(kind){if(exp||!ready)return;exp={cancel:false};eng.pause();const bar=R('prog'),fill=bar.firstElementChild,stopB=q('[data-a="stop"]');bar.hidden=false;stopB.hidden=false;fill.style.width='0';const prog=p=>{fill.style.width=Math.round(p*100)+'%'};

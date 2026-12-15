@@ -57,7 +57,11 @@ const {chromium}=require('playwright'),assert=require('assert/strict');
  await test('Text keeps its angle through editing',async()=>{
   await fresh('text',{x1:300,y1:250,txt:'Turn me',fs:36,c:'#000000'});await ev(()=>{sh.rot=20;sh._w=null;__T.render()});
   const c=await ev(()=>{const b=__T.bbox(sh);return{x:b.x+b.w/2,y:b.y+b.h/2}}),p=await at(c.x,c.y);await page.mouse.dblclick(p.x,p.y);await page.waitForTimeout(150);
-  assert.equal(await ev(()=>sh.rot),0,'upright while editing');await page.keyboard.type(' now');await page.keyboard.press('Control+Enter');await page.waitForTimeout(150);near(await rot(),20,.01);assert.match(await ev(()=>sh.txt),/now/)});
+  // Check the visible editor directly. The underlying angle must remain safe to save while typing.
+  assert.deepEqual(await ev(()=>{const te=document.querySelector('#te'),style=getComputedStyle(te);
+   return [document.activeElement===te,te.getBoundingClientRect().width>0,style.transform,style.rotate,sh.rot]}),
+   [true,true,'none','none',20],'upright while editing, original angle preserved');
+  await page.keyboard.type(' now');await page.keyboard.press('Control+Enter');await page.waitForTimeout(150);near(await rot(),20,.01);assert.match(await ev(()=>sh.txt),/now/)});
  await test('Dragging the body or the border moves a rotated object without changing its angle',async()=>{
   await fresh('rect',{x2:500,y2:300,fill:'#ff0000'});await ev(()=>{sh.rot=40;__T.render()});const c=await pivot();
   await dragTo({x:c.x,y:c.y},{x:c.x+70,y:c.y+45});const c2=await ev(id=>{const s=__T.S.cur.shapes.find(q=>q.id===id),b=__T.selBox(s);return{x:b.x+b.w/2,y:b.y+b.h/2,rot:s.rot}},sid());near(c2.x,c.x+70,1.5);near(c2.y,c.y+45,1.5);near(c2.rot,40,.01)});

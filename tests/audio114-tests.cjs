@@ -11,7 +11,7 @@ window.fixture114=async(freq=440,amplitude=.2,seconds=1,channels=1)=>{const b=ne
 window.rms114=(b,a=.2,z=.8,ch=0)=>{const d=b.getChannelData(ch),start=Math.round(a*b.sampleRate),end=Math.round(z*b.sampleRate);let sum=0;for(let i=start;i<end;i++)sum+=d[i]**2;return Math.sqrt(sum/(end-start))};
 window.itemFor114=async(freq=440,amplitude=.2)=>{const it={tracks:[{name:'Voice',blob:await fixture114(freq,amplitude),vol:1}]};AudioProject.ensure(it,await AEdit.buffers(it));return it};
 });
-const fresh=async(stereo=false)=>ev(async stereo=>{document.querySelectorAll('.modal').forEach(e=>e.remove());window.it114=__T.addAudio([{name:'Narration',blob:await fixture114(440,.2,3,stereo?2:1),vol:1,mute:false,solo:false}],'Voice session');await QA.until(()=>__T.S.cur===it114&&__T.audio?.getProject?.());await __T.audio.ready},stereo);
+const fresh=async(stereo=false,seconds=3)=>ev(async ([stereo,seconds])=>{document.querySelectorAll('.modal').forEach(e=>e.remove());window.it114=__T.addAudio([{name:'Narration',blob:await fixture114(440,.2,seconds,stereo?2:1),vol:1,mute:false,solo:false}],'Voice session');await QA.until(()=>__T.S.cur===it114&&__T.audio?.getProject?.());await __T.audio.ready},[stereo,seconds]);
 await test('New effects validate settings and reject invalid saved parameters',async()=>{const r=await ev(async()=>{const it=await itemFor114(),p=it.audioProject,bufs=await AEdit.buffers(it);p.effects.push({...AudioProject.effect('compressor',0,1),ratio:0});let rejected=false;try{AudioProject.validate(p,bufs,it.tracks)}catch(_){rejected=true}return{rejected,types:Object.keys(AudioFX.defs)}});assert.ok(r.rejected);assert.ok(['highpass','eq','compressor','limiter','gain'].every(x=>r.types.includes(x)))});
 await test('Rumble filter attenuates low tones and retains speech-band tones',async()=>{const r=await ev(async()=>{const result=[];for(const freq of [40,2000]){const it=await itemFor114(freq),before=await AEdit.mix(it);it.audioProject.effects.push({...AudioProject.effect('highpass',0,1),cutoffHz:100});result.push(rms114(await AEdit.mix(it))/rms114(before))}return result});assert.ok(r[0]<.2&&r[1]>.99,JSON.stringify(r));return r});
 await test('EQ response controls match measured center-frequency gain',async()=>{const r=await ev(async()=>{const it=await itemFor114(2500,.1),before=await AEdit.mix(it);it.audioProject.effects.push({...AudioProject.effect('eq',0,1),midHz:2500,midDb:6});return rms114(await AEdit.mix(it))/rms114(before)});near(r,10**(6/20),.02);return r});
@@ -39,12 +39,87 @@ await test('Separate stereo meters detect opposite-polarity audio and hold peaks
  const r=await sample.jsonValue();await sample.dispose();
  assert.ok(Number(r.left)>-20&&Number(r.right)>-20,JSON.stringify(r));await ev(()=>__T.audio.pause());assert.match(await page.locator('[data-r="peak"]').textContent(),/Peak/);return r
 });
+await test('Range entry preserves the exact timeline end either side of a rounded millisecond',async()=>{
+ const start=page.locator('[data-r="rangeStart"]'),end=page.locator('[data-r="rangeEnd"]');
+ for(const seconds of [2.99975,3.00025]){
+   await fresh(false,seconds);
+   const duration=await ev(()=>__T.audio.duration);
+   assert.equal(await end.inputValue(),'3');
+   await start.fill('.5');await start.press('Tab');
+   assert.deepEqual(await ev(()=>{const r=__T.audio.selection;return [r?.s,r?.e]}),[.5,duration]);
+   assert.equal(await end.evaluate(n=>n.validity.valid),true);
+   await end.fill('4');await end.press('Tab');
+   assert.match(await page.locator('[data-r=error]').textContent(),/inside the audio timeline/);
+   await end.fill('1.25');await end.press('Tab');
+   assert.equal(await page.locator('[data-r=error]').textContent(),'');
+   await page.locator('[data-a=ripple]').click();
+   assert.deepEqual(await ev(()=>__T.audio.getProject().clips.map(c=>[c.start,c.a,c.b])),[[0,0,.5],[.5,1.25,duration]]);
+   await page.keyboard.press('Control+z');
+   assert.equal(await ev(()=>__T.audio.duration),duration);
+ }
+});
+await test('Select all replaces a range and I/O replaces the clip selection before seeking',async()=>{
+ await fresh();await ev(()=>{__T.audio.selection={s:.5,e:1}});
+ await page.locator('[data-a=move]').click();
+ await page.keyboard.press('Control+a');
+ assert.equal(await ev(()=>__T.audio.selection),null);
+ assert.equal(await ev(()=>__T.audio.selectedClips.length),1);
+ await page.keyboard.press('i');await page.keyboard.press('ArrowRight');await page.keyboard.press('o');
+ assert.deepEqual(await ev(()=>{const c=__T.audio;return[c.selectedClips,c.selection.s,c.selection.e,c.getProject().clips[0].start]}),[[],0,1,0]);
+});
+await test('Short selections play from their own start',async()=>{
+ await fresh();
+ const at=await ev(async()=>{
+   __T.audio.selection={s:2,e:2.003};
+   document.querySelector('[data-a=playrange]').click();
+   await QA.until(()=>__T.audio.playing||__T.audio.time>=2);
+   const time=__T.audio.time;__T.audio.pause();return time;
+ });
+ assert.ok(at>=2&&at<=2.003,String(at));
+});
+await test('A replacement range can start after the old end or end before the old start',async()=>{
+ await fresh();
+ const enter=async(field,value)=>{
+   const input=page.locator('[data-r='+field+']');
+   await input.fill(value);await input.press('Tab');
+ };
+ const range=()=>ev(()=>{const r=__T.audio.selection;return[r.s,r.e]});
+ await enter('rangeStart','.3');await enter('rangeEnd','1.2');
+ await enter('rangeStart','1.7');await enter('rangeEnd','2.45');
+ assert.deepEqual(await range(),[1.7,2.45]);
+ await enter('rangeEnd','.8');await enter('rangeStart','.2');
+ assert.deepEqual(await range(),[.2,.8]);
+});
 await test('Typed selection and Play selection respect exact endpoints',async()=>{
  await fresh();await page.locator('[data-r="rangeStart"]').fill('.5');await page.locator('[data-r="rangeStart"]').press('Tab');await page.locator('[data-r="rangeEnd"]').fill('1');await page.locator('[data-r="rangeEnd"]').press('Tab');
  assert.deepEqual(await ev(()=>{const r=__T.audio.selection;return[r.s,r.e]}),[.5,1]);
  await page.locator('[data-a="playrange"]').click();
  await page.waitForFunction(()=>!__T.audio.playing&&__T.audio.time>.5);
  assert.equal(await ev(()=>__T.audio.playing),false);near(await ev(()=>__T.audio.time),1,.001)
+});
+await test('Visible playback finishes even if the audio ended event is held back',async()=>{
+ await fresh();
+ const result=await ev(async()=>{
+   const create=AudioContext.prototype.createConstantSource;
+   let held=0;
+   AudioContext.prototype.createConstantSource=function(){
+     const source=create.call(this);
+     source.addEventListener('ended',e=>{held++;e.stopImmediatePropagation()});
+     return source;
+   };
+   try{
+     __T.audio.selection={s:.5,e:1};
+     document.querySelector('[data-a="playrange"]').click();
+     await QA.until(()=>__T.audio.playing);
+     await QA.until(()=>held>0,5000);
+     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+     return {playing:__T.audio.playing,at:__T.audio.time};
+   }finally{
+     AudioContext.prototype.createConstantSource=create;
+     if(__T.audio.playing)document.querySelector('[data-a="play"]').click();
+   }
+ });
+ assert.equal(result.playing,false);near(result.at,1,.001);
 });
 await test('A selection stops on the audio clock while animation frames are suspended',async()=>{
  await fresh();

@@ -21,11 +21,12 @@ const {_electron}=require('playwright'),path=require('path'),fs=require('fs'),as
   const od=await app.evaluate(()=>global.__od);assert.ok(/Documents$/i.test(od[0]),od[0]);assert.ok(/Pictures$/i.test(od[1]),od[1])});
  await test('A window whose opacity is 0 is not in a screen capture (the basis of the step-bar fix)',async()=>{
   const r=await app.evaluate(async({BrowserWindow,desktopCapturer,screen})=>{const d=screen.getPrimaryDisplay(),b=d.bounds,sf=d.scaleFactor;
-   const win=new BrowserWindow({x:b.x+20,y:b.y+20,width:200,height:200,frame:false,show:false,backgroundColor:'#ff0000',alwaysOnTop:true,focusable:false,skipTaskbar:true});
+   // Avoid the top-left corner where system overlays can obscure a non-focused test window.
+   const win=new BrowserWindow({x:b.x+Math.round(b.width/2)-100,y:b.y+Math.round(b.height/2)-100,width:200,height:200,frame:false,show:false,backgroundColor:'#ff0000',alwaysOnTop:true,focusable:false,skipTaskbar:true});
    // A protected window can already be absent at opacity 1. Establish the opacity control separately.
    try {
-   await win.loadURL('data:text/html,<body style="margin:0;background:%23ff0000"></body>');win.showInactive();
-   const sleep=ms=>new Promise(r=>setTimeout(r,ms)),px=async()=>{const s=await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:Math.round(b.width*sf),height:Math.round(b.height*sf)}});const t=(s.find(q=>String(q.display_id)===String(d.id))||s[0]).thumbnail,sz=t.getSize(),buf=t.toBitmap(),x=Math.round(120*sf),y=Math.round(120*sf),o=(y*sz.width+x)*4;return[buf[o+2],buf[o+1],buf[o]]};
+   await win.loadURL('data:text/html,<body style="margin:0;background:%23ff0000"></body>');win.showInactive();win.setAlwaysOnTop(true,'screen-saver');win.moveTop();
+   const sleep=ms=>new Promise(r=>setTimeout(r,ms)),px=async()=>{const s=await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:Math.round(b.width*sf),height:Math.round(b.height*sf)}});const t=s.find(q=>String(q.display_id)===String(d.id)).thumbnail,sz=t.getSize(),buf=t.toBitmap(),bounds=win.getBounds(),x=Math.round((bounds.x-b.x+bounds.width/2)*sz.width/b.width),y=Math.round((bounds.y-b.y+bounds.height/2)*sz.height/b.height),o=(y*sz.width+x)*4;return[buf[o+2],buf[o+1],buf[o]]};
    // Let Windows composite the visible baseline before measuring the 60 ms hide/restore.
    const deadline=Date.now()+5000;
    let visible;

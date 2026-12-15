@@ -267,6 +267,32 @@ async function liveScroll104(display, rect, horizontal) {
 const updater = require('./updater');
 updater.register({ app, ipcMain, mainSender: mainSender33, getWin: () => win, requestQuit: () => requestQuit(),
   busyReason: () => recording ? 'A recording is running. Stop it first, then install the update.' : (steps ? 'Step Capture is running. Stop it first, then install the update.' : '') });
+// Captures and the autosave queue belong to the editor renderer. Once it
+// disappears no close acknowledgement or recording completion can arrive.
+let editorGeneration = 0;
+async function recoverEditor(event, details) {
+  if (app.isQuitting || win.isDestroyed() || details.reason === 'clean-exit') return;
+  const generation = ++editorGeneration;
+  clearTimeout(quitPending); quitPending = null; quitWanted = 0;
+  const interrupted = recording || steps;
+  stopSteps(false);
+  pendingSource = null;
+  closeRecWins();
+  recording = false;
+  buildTrayMenu();
+  closeWidget();
+  const answer = await dialog.showMessageBox({
+    type: 'warning', title: 'Saveit', message: 'The Saveit editor stopped unexpectedly.',
+    detail: (interrupted ? 'Capture stopped. ' : '') +
+      'Reopen the editor to load your last saved work from the Library. Unsaved changes may be lost.',
+    buttons: ['Reopen editor', 'Quit Saveit'], defaultId: 0, cancelId: 0
+  });
+  if (app.isQuitting || win.isDestroyed() || generation !== editorGeneration) return;
+  if (answer.response === 1) { app.isQuitting = true; app.quit(); return; }
+  win.webContents.reload();
+  showWindow();
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 920, minWidth: 960, minHeight: 620,
@@ -275,6 +301,7 @@ function createWindow() {
     webPreferences: { preload: asset('preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
   });
   win.setMenu(null);
+  win.webContents.on('render-process-gone', recoverEditor);
   win.loadFile(asset('index.html'));
   win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
   win.on('close', e => { if(app.isQuitting)return;e.preventDefault();win.webContents.send('review-before-close'); });
@@ -823,12 +850,13 @@ async function takeStep(seq) {
   if (steps) steps.busy = false; // Stop can arrive while the screenshot is being taken
 }
 
-function stopSteps() {
+function stopSteps(notify = true) {
   if (!steps) return;
   try { if (steps.helper) steps.helper.kill(); } catch (_) { }
   try { if (steps.f9) globalShortcut.unregister('F9'); } catch (_) { }
   if (steps.bar && !steps.bar.isDestroyed()) steps.bar.destroy();
   steps = null;
+  if (!notify) return;
   showWindow();
   win.webContents.send('steps-done');
 }
@@ -838,7 +866,9 @@ ipcMain.handle('steps-start', async (e, delay = 0) => {
   if (capturing) return false;
   beginCaptureUI();
   win.hide();
+  const generation = editorGeneration;
   await sleep(300 + delay * 1000);
+  if (generation !== editorGeneration) return false;
   const d = activeDisplay();
   steps = { count: 0, paused: false, busy: false, auto: false, helper: null, bar: null };
   const bar = new BrowserWindow({ x: d.workArea.x + 16, y: d.workArea.y + d.workArea.height - 72, width: 430, height: 56, frame: false, alwaysOnTop: true, skipTaskbar: true, resizable: false, hasShadow: true, show: false, backgroundColor: '#16181a',

@@ -14,7 +14,7 @@ function ebmlId(b,p){const f=b[p];let n=1;while(n<=4&&!(f&(0x80>>(n-1))))n++;if(
 function ebmlSize(b,p){const f=b[p];let n=1;while(n<=8&&!(f&(0x80>>(n-1))))n++;if(n>8||p+n>b.length)return null;const m=(0x80>>(n-1))-1;let v=f&m,ones=v===m;for(let i=1;i<n;i++){v=v*256+b[p+i];if(b[p+i]!==0xFF)ones=false}return{v,n,unknown:ones}}
 const ebmlUint=(b,p,n)=>{let v=0;for(let i=0;i<n;i++)v=v*256+b[p+i];return v};
 const CLUSTER_KIDS=new Set([0xE7,0xA3,0xA0,0xA7,0xAB,0x5854]);
-function demuxWebm(b){let p=0;const h=ebmlId(b,0);if(!h||h.v!==0x1A45DFA3)return null;
+function demuxWebm(b,audioClock){let p=0;const h=ebmlId(b,0);if(!h||h.v!==0x1A45DFA3)return null;
   const hs=ebmlSize(b,h.n);p=h.n+hs.n+hs.v;const seg=ebmlId(b,p);if(!seg||seg.v!==0x18538067)return null;const ss=ebmlSize(b,p+seg.n);let q=p+seg.n+ss.n;const segEnd=ss.unknown?b.length:Math.min(b.length,q+ss.v);
   let scale=1e6;const tracks={};const samples=[];
   const kids=(s,e,fn)=>{let i=s;while(i<e){const id=ebmlId(b,i);if(!id)break;const sz=ebmlSize(b,i+id.n);if(!sz)break;const d=i+id.n+sz.n,de=sz.unknown?e:Math.min(e,d+sz.v);fn(id.v,d,de);i=de}};
@@ -33,13 +33,49 @@ function demuxWebm(b){let p=0;const h=ebmlId(b,0);if(!h||h.v!==0x1A45DFA3)return
       if(f===0xD7)t.num=ebmlUint(b,fd,fe-fd);else if(f===0x83)t.type=ebmlUint(b,fd,fe-fd);else if(f===0x86)t.codecId=new TextDecoder().decode(b.subarray(fd,fe));else if(f===0x63A2)t.priv=b.slice(fd,fe);
       else if(f===0xE0)kids(fd,fe,(v,vd,ve)=>{if(v===0xB0)t.w=ebmlUint(b,vd,ve-vd);if(v===0xBA)t.h=ebmlUint(b,vd,ve-vd)})});tracks[t.num]=t});
     q=de}
-  function block(s,e,tc,keyOverride){const tn=ebmlSize(b,s);if(!tn)return;const t=tracks[tn.v];if(!t||t.type!==1)return;const rel=((b[s+tn.n]<<8)|b[s+tn.n+1])<<16>>16,fl=b[s+tn.n+2];if(fl&0x06)return;// laced video is not written by browsers
+  function block(s,e,tc,keyOverride){const tn=ebmlSize(b,s);if(!tn)return;const t=tracks[tn.v];if(!t)return;const rel=((b[s+tn.n]<<8)|b[s+tn.n+1])<<16>>16,fl=b[s+tn.n+2];
+    if(audioClock){
+      if(t.type===2)audioClock(t,Math.round((tc+rel)*scale/1000),b.subarray(s+tn.n+3,e),fl);
+      return;
+    }
+    if(t.type!==1||fl&0x06)return;// laced video is not written by browsers
     samples.push({pts:Math.round((tc+rel)*scale/1000),key:keyOverride==null?!!(fl&0x80):keyOverride,data:b.subarray(s+tn.n+3,e)})}
   const vt=Object.values(tracks).find(t=>t.type===1);if(!vt||!samples.length)return null;
   let codec=null,description;
   if(vt.codecId==='V_VP9')codec='vp09.00.10.08';else if(vt.codecId==='V_VP8')codec='vp8';else if(vt.codecId==='V_MPEG4/ISO/AVC'&&vt.priv){codec='avc1.'+hex2(vt.priv[1])+hex2(vt.priv[2])+hex2(vt.priv[3]);description=vt.priv}else if(vt.codecId==='V_AV1')codec='av01.0.08M.08';
   if(!codec)return null;samples.sort((a,b)=>a.pts-b.pts);for(let i=0;i<samples.length;i++)samples[i].dur=i+1<samples.length?samples[i+1].pts-samples[i].pts:33333;
   return{codec,description,w:vt.w,h:vt.h,samples,order:'pts'}}
+
+// Chromium decodes the Opus payloads consecutively, omitting gaps in the
+// MediaRecorder clock. Keep the WebM timestamps so later speech stays with
+// the picture. Unsupported, laced or ambiguous tracks use normal decoding.
+function opusClock(bytes){
+  const b=u8(bytes);
+  if(b[0]!==0x1a||b[1]!==0x45)return null;
+  const spans=[];
+  let track=null,total=0,shift=0,last=-Infinity,invalid=false;
+  try{
+    demuxWebm(b,(t,pts,data,flags)=>{
+      if(invalid)return;
+      if(t.codecId!=='A_OPUS'||(track&&track!==t)||!data.length||(flags&6)||pts<last){invalid=true;return}
+      track=t;last=pts;
+      // RFC 6716 section 3.1. Frame length and count from the Opus TOC.
+      const config=data[0]>>3,code=data[0]&3;
+      const frame=config<12?[10000,20000,40000,60000][config&3]:config<16?[10000,20000][config&1]:2500<<(config&3);
+      const duration=frame*(code===3?(data[1]&63):code===0?1:2);
+      if(!duration||duration>120000){invalid=true;return}
+      // Ignore ordinary timestamp jitter. Start a new run only when the
+      // accumulated displacement exceeds one 20 ms audio frame.
+      if(!spans.length||Math.abs(pts-total-shift)>20000){
+        shift=pts-total;
+        spans.push({input:total/1e6,start:pts/1e6});
+      }
+      total+=duration;
+    });
+  }catch(_){return null}
+  if(invalid||!spans.length||shift<80000||shift>Math.max(5000000,total))return null;
+  return {spans,duration:total/1e6,end:(total+shift)/1e6};
+}
 
 // ---------- MP4 reading (ordinary and fragmented, as MediaRecorder writes) ----------
 function demuxMp4(b){const dv=new DataView(b.buffer,b.byteOffset,b.byteLength);const U32=p=>dv.getUint32(p),U16=p=>dv.getUint16(p),U64=p=>U32(p)*4294967296+U32(p+4),typ=p=>String.fromCharCode(b[p],b[p+1],b[p+2],b[p+3]);
@@ -130,7 +166,21 @@ const be32=v=>{const o=new Uint8Array(4);new DataView(o.buffer).setUint32(0,v>>>
 const box=(t,...parts)=>{const body=cat(parts.map(u8));return cat([be32(body.length+8),new TextEncoder().encode(t),body])},full=(t,v,f,...parts)=>box(t,new Uint8Array([v,(f>>16)&255,(f>>8)&255,f&255]),...parts);
 const zeros=n=>new Uint8Array(n),MATRIX=cat([be32(0x10000),be32(0),be32(0),be32(0),be32(0x10000),be32(0),be32(0),be32(0),be32(0x40000000)]);
 function desc(tag,body){const n=body.length,len=[ (n>>21)&127|128,(n>>14)&127|128,(n>>7)&127|128,n&127];return cat([new Uint8Array([tag,...len]),body])}
-function sttsOf(durs){const runs=[];for(const d of durs){const r=runs[runs.length-1];if(r&&r[1]===d)r[0]++;else runs.push([1,d])}return full('stts',0,0,be32(runs.length),...runs.map(([n,d])=>cat([be32(n),be32(d)])))}
+// One AAC entry per packet can exceed the JavaScript argument limit in
+// a single lesson. Write the tables in place without spreading the entries.
+function table32(list,value){
+  const bytes=new Uint8Array(list.length*4),view=new DataView(bytes.buffer);
+  for(let i=0;i<list.length;i++)view.setUint32(i*4,value?value(list[i]):list[i]);
+  return bytes;
+}
+function sttsOf(durs){
+  const runs=[];
+  for(const d of durs){
+    if(runs.length&&runs[runs.length-1]===d)runs[runs.length-2]++;
+    else runs.push(1,d);
+  }
+  return full('stts',0,0,be32(runs.length/2),table32(runs));
+}
 // video: {chunks:[{ts,dur,data,key}], w,h, avcC, timescale}; audio: {chunks:[{ts,dur,data}], rate, channels, codec:'aac'|'opus', asc|preskip}
 // 10.4.3: video may be null, for an audio-only .m4a file
 function mp4({video,audio,durationMs}){const now=0,VT=90000,AT=audio?audio.rate:1;
@@ -139,15 +189,20 @@ function mp4({video,audio,durationMs}){const now=0,VT=90000,AT=audio?audio.rate:
   const order=[...vs.map(s=>({s,v:1})),...as.map(s=>({s,v:0}))].sort((a,b)=>a.s.c.ts-b.s.c.ts);
   const total=order.reduce((n,o)=>n+o.s.c.data.length,0),big=total>4e9;
   const build=offs=>{const vOff=[],aOff=[];if(offs){let p=offs;for(const o of order){(o.v?vOff:aOff).push(p);p+=o.s.c.data.length}}else{vs.forEach(()=>vOff.push(0));as.forEach(()=>aOff.push(0))}
-    const coBox=list=>big?full('co64',0,0,be32(list.length),...list.map(be64)):full('stco',0,0,be32(list.length),...list.map(be32));
-    const stsz=list=>full('stsz',0,0,be32(0),be32(list.length),...list.map(s=>be32(s.c.data.length))),stsc=full('stsc',0,0,be32(1),be32(1),be32(1),be32(1));
+    const coBox=list=>{
+      if(!big)return full('stco',0,0,be32(list.length),table32(list));
+      const bytes=new Uint8Array(list.length*8),view=new DataView(bytes.buffer);
+      for(let i=0;i<list.length;i++)view.setBigUint64(i*8,BigInt(list[i]));
+      return full('co64',0,0,be32(list.length),bytes);
+    };
+    const stsz=list=>full('stsz',0,0,be32(0),be32(list.length),table32(list,s=>s.c.data.length)),stsc=full('stsc',0,0,be32(1),be32(1),be32(1),be32(1));
     const dinf=box('dinf',full('dref',0,0,be32(1),full('url ',0,1)));
     const vDur=vs.reduce((n,s)=>n+s.dur,0),mvDur=Math.round(durationMs);
     const vtrak=video?(()=>{const avc1=box('avc1',zeros(6),be16(1),zeros(16),be16(video.w),be16(video.h),be32(0x480000),be32(0x480000),be32(0),be16(1),zeros(32),be16(0x18),be16(0xffff),box('avcC',video.avcC));
     const sync=vs.map((s,i)=>s.c.key?i+1:0).filter(Boolean);
     return box('trak',full('tkhd',0,3,be32(now),be32(now),be32(1),be32(0),be32(mvDur),zeros(8),be16(0),be16(0),be16(0),be16(0),MATRIX,be32(video.w*65536),be32(video.h*65536)),
       box('mdia',full('mdhd',0,0,be32(now),be32(now),be32(VT),be32(vDur),be16(0x55C4),be16(0)),full('hdlr',0,0,be32(0),new TextEncoder().encode('vide'),zeros(12),new TextEncoder().encode('VideoHandler\0')),
-        box('minf',full('vmhd',0,1,zeros(8)),dinf,box('stbl',full('stsd',0,0,be32(1),avc1),sttsOf(vs.map(s=>s.dur)),full('stss',0,0,be32(sync.length),...sync.map(be32)),stsc,stsz(vs),coBox(vOff)))))})():new Uint8Array(0);
+        box('minf',full('vmhd',0,1,zeros(8)),dinf,box('stbl',full('stsd',0,0,be32(1),avc1),sttsOf(vs.map(s=>s.dur)),full('stss',0,0,be32(sync.length),table32(sync)),stsc,stsz(vs),coBox(vOff)))))})():new Uint8Array(0);
     let atrak=new Uint8Array(0);
     if(audio){const aDur=as.reduce((n,s)=>n+s.dur,0);let entry;
       if(audio.codec==='aac'){const dcd=desc(4,cat([new Uint8Array([0x40,0x15,0,0,0]),be32(audio.bitrate||192000),be32(audio.bitrate||192000),desc(5,audio.asc)])),es=desc(3,cat([be16(2),new Uint8Array([0]),dcd,desc(6,new Uint8Array([2]))]));
@@ -174,5 +229,5 @@ function stretch(chs,speed){if(!(speed>0)||Math.abs(speed-1)<1e-3)return chs;con
 // H.264 level for a frame size and rate (macroblocks per second and per frame)
 function avcCodec(w,h,fps){const mbs=Math.ceil(w/16)*Math.ceil(h/16),r=mbs*fps,L=[[0x1e,40500,1620],[0x1f,108000,3600],[0x20,216000,5120],[0x28,245760,8192],[0x2a,522240,8704],[0x32,589824,22080],[0x33,983040,36864],[0x34,2073600,36864]];
   const l=(L.find(x=>r<=x[1]&&mbs<=x[2])||L[L.length-1])[0];return['avc1.4200'+hex2(l),'avc1.4d00'+hex2(l),'avc1.6400'+hex2(l)]}
-root.VExport={demux,frames,webm,mp4,stretch,avcCodec,_demuxWebm:demuxWebm,_demuxMp4:demuxMp4,ok:typeof VideoEncoder!=='undefined'&&typeof VideoDecoder!=='undefined'&&typeof AudioEncoder!=='undefined'};
+root.VExport={demux,opusClock,frames,webm,mp4,stretch,avcCodec,_demuxWebm:demuxWebm,_demuxMp4:demuxMp4,ok:typeof VideoEncoder!=='undefined'&&typeof VideoDecoder!=='undefined'&&typeof AudioEncoder!=='undefined'};
 })(window);

@@ -37,9 +37,21 @@ async 'F9 F5 F16 video Save writes the visible edit'(){await QA.openVideo(3);con
   check('F5 rendered length matches the timeline within 0.1 s',Math.abs(d-2)<0.1,'diff '+(d-2).toFixed(3)+' s');
   check('F9 message says the edited video was saved, with length and path',__toasts.some(t=>/Saved the edited video \(0:02\.0\) to C:\\test\\/.test(t)),__toasts.join(' | '));
   // caption fits: grab the frame at 1 s and look at the outer 3% columns of the bottom third
-  await sleep(200);const cv=ctl.grab(),g=cv.getContext('2d'),W=cv.width,H=cv.height;let dark=0,tot=0;for(let y=Math.round(H*.6);y<H;y+=2)for(const x of [2,Math.round(W*.02),W-3,W-1-Math.round(W*.02)]){const p=g.getImageData(x,y,1,1).data;tot++;if(p[0]+p[1]+p[2]<150)dark++}
-  check('F16 long caption stays inside the picture (no box at the edges)',dark===0,dark+'/'+tot+' edge samples dark');
-  let mid=0;for(let y=Math.round(H*.6);y<H;y+=2){const p=g.getImageData(W>>1,y,1,1).data;if(p[0]+p[1]+p[2]<150)mid++}check('F16 the caption is drawn (box present mid-frame)',mid>3,'dark mid samples '+mid);
+  // Test the box against the same decoded frame. The fixture changes hue
+  // with wall time, so its absolute brightness can vary under encoder load.
+  await ctl.seek(1);
+  const cv=ctl.grab(),g=cv.getContext('2d'),W=cv.width,H=cv.height,cap=e.caps.at(-1);
+  let plain;try{cap.bg=false;plain=ctl.grab().getContext('2d')}finally{delete cap.bg}
+  const light=(ctx,x,y)=>{const p=ctx.getImageData(x,y,1,1).data;return p[0]+p[1]+p[2]};
+  let dark=0,tot=0,mid=0;
+  for(let y=Math.round(H*.6);y<H;y+=2){
+   for(const x of [2,Math.round(W*.02),W-3,W-1-Math.round(W*.02)]){
+    tot++;if(light(g,x,y)!==light(plain,x,y))dark++;
+   }
+   if(light(g,W>>1,y)<.5*light(plain,W>>1,y))mid++;
+  }
+  check('F16 long caption stays inside the picture (no box at the edges)',dark===0,dark+'/'+tot+' edge samples changed');
+  check('F16 the caption is drawn (box present mid-frame)',mid>3,'darkened mid samples '+mid);
   // cancelled render: nothing written
   __saved.length=0;__toasts.length=0;it.savedPath=null;T().save();/* 10.1.9: saving is faster than real time, so press Cancel as soon as it shows */{const t0=performance.now();let b;while(!(b=document.querySelector('[data-a="stop"]'))||b.hidden){if(performance.now()-t0>3000)break;await sleep(5)}b&&b.click()}await sleep(1200);
   check('F9 Cancel during Save writes nothing',__saved.length===0&&__toasts.some(t=>/cancelled/i.test(t)),__toasts.join(' | '))},
