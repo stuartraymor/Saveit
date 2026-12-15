@@ -49,6 +49,12 @@ All nine initially failing desktop suites passed on targeted reruns. In the Grab
 
 All 15 native updater checks passed. The update dialog passed all 14 browser checks. In the native updater test the simulated releases used a disposable signing key and local endpoint. The healthy update used the production startup timeout. Tests rejected tampering and missing signatures, refused to close during recording, and checked rollback both after a startup crash and after a startup that never reported healthy. The installed runtime and user's Library were separate from these tests.
 
+## Installation and signed update
+
+The first local installer attempt stopped while Windows still reported a running Saveit process. It made no replacement. After exit was confirmed the normal installer backed up 399 profile files and opened 10.5.9 on Electron 45.7.0. All 75 application files matched in the source tree, the live installation, the unpacked release and the disposable Setup reinstall. The 15 Setup checks passed, including replacement of an existing app, preservation of the test profile, shortcuts, registry version and runtime.
+
+ZIP SHA-256 is `624f079af2ae2a32d891a48532a04ad7b86cbc75ead3cf116ac8451e17783581`. The signing tool verified the Ed25519 signature against the public key in the app. An isolated 10.5.5 installation on Electron 33.2.1 applied this signed ZIP from a local endpoint with its original public key. The app restarted as 10.5.9. The previous app backup and all new files matched their sources. The picture, editable layer, recent caption, item identifier and settings survived. The first test run looked for the caption inside the thumbnail. After correcting the test to check its adjacent caption and accessible name, the full run passed. The runtime stayed on 33.2.1 as expected. A second update check reported the current app version and offered the Setup download.
+
 ## Reproduction
 
 The custom load tests use a served browser harness, fresh output directories and FFmpeg and FFprobe on PATH. The simulated device flag selects Chrome's generated file input. None of these commands uses the installed Library.

@@ -228,7 +228,10 @@ async function run() {
   result.libraryAfter = await libraryMarker();
   assert.deepEqual(result.libraryAfter, result.libraryBefore, 'Saved image, catalog or settings changed');
   assert.equal(fs.readFileSync(keep, 'utf8'), marker);
-  await page.locator('#thumbs .thumb').filter({ hasText: marker }).first().waitFor({ state: 'visible' });
+  const recent = page.locator('#thumbs').getByRole('button', { name: marker, exact: true });
+  await recent.waitFor({ state: 'visible' });
+  assert.equal(await recent.getAttribute('data-item-id'), result.libraryAfter.id);
+  assert.equal(await recent.locator('..').locator('.tn').innerText(), marker);
   await screenshot('03-updated-library');
   await page.click('#updLink103');
   await page.waitForSelector('#updBody103 :is(.upd-big,.upd-err)', {timeout:60000});
