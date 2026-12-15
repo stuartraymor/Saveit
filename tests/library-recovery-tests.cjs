@@ -44,18 +44,22 @@ const assert=require('node:assert/strict');
     await T.persistNow(g);
     s.base=solid('blue');s.base.toBlob=f=>f(null);
     let rejected=false;try{await T.persistNow(g)}catch{rejected=true}
+    const failed=document.querySelector('#librarySave').dataset.state;
     const old=(await T.dbRead(g.id)).steps[0].png;
     delete s.base.toBlob;await T.persistNow(g);
     const next=(await T.dbRead(g.id)).steps[0].png;
-    return {ok:rejected && !!old && (await pixel(old))[0]===255 && (await pixel(next))[2]===255,rejected};
+    const saved=document.querySelector('#librarySave').dataset.state;
+    return {ok:rejected && !!old && (await pixel(old))[0]===255 && (await pixel(next))[2]===255&&failed==='error'&&saved==='done',rejected,failed,saved};
   });
   await test('Slow first save cannot overwrite newer pixels',async()=>{
     const T=__T,g=T.newGuide('Ordering'),s=T.makeStep(g,solid('red'));
     const encode=s.base.toBlob.bind(s.base);s.base.toBlob=f=>encode(b=>setTimeout(()=>f(b),130));
     T.persist(g);const first=T.persistNow(g);
     await new Promise(r=>setTimeout(r,10));
-    s.base=solid('blue');T.persist(g);await Promise.all([first,T.persistNow(g)]);
-    const rgb=await pixel((await T.dbRead(g.id)).steps[0].png);return {ok:rgb[2]===255,rgb};
+    s.base=solid('blue');T.persist(g);await first;
+    const status=document.querySelector('#librarySave'),pending=status.dataset.state;
+    await T.persistNow(g);
+    const rgb=await pixel((await T.dbRead(g.id)).steps[0].png);return {ok:rgb[2]===255&&pending==='busy'&&status.dataset.state==='done',rgb,pending,saved:status.dataset.state};
   });
   await test('Delete removes anchored markup and stale cover, undo and redo restore the right steps',async()=>{
     const T=__T,g=T.newGuide('Instructions'),a=T.makeStep(g,solid('red')),b=T.makeStep(g,solid('blue'));

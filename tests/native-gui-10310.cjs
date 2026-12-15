@@ -18,7 +18,15 @@ const { _electron } = require('playwright'), fs = require('fs'), path = require(
 
     // 1. right-click before any selection: nothing is captured, no empty screenshot
     let n0 = await count(), o = await open();
-    await o.mouse.click(300, 300, { button: 'right' });
+    // The overlay intentionally closes on right-button down. Playwright can
+    // lose the target before dispatching button up. Still check the window
+    // count and the exact capture results independently below.
+    const rightClick = async (overlay,x,y) => {
+      await overlay.mouse.move(x,y);
+      try { await overlay.mouse.down({button:'right'}); if(!overlay.isClosed())await overlay.mouse.up({button:'right'}); }
+      catch(e){if(!overlay.isClosed()||!/closed/i.test(e.message))throw e}
+    };
+    await rightClick(o,300,300);
     check('right-click before selecting closes the selector', await gone('overlay.html'));
     await p.waitForTimeout(800); check('right-click before selecting adds no screenshot', await count() === n0, `${n0} -> ${await count()}`);
 
@@ -26,7 +34,7 @@ const { _electron } = require('playwright'), fs = require('fs'), path = require(
     n0 = await count(); o = await open();
     await o.mouse.move(200, 200); await o.mouse.down(); await o.mouse.move(520, 380, { steps: 10 }); await o.mouse.up();
     const sel = await o.evaluate(() => ({ ...sel })); await o.screenshot({ path: path.join(out, 'selection.png') });
-    await o.mouse.click(360, 290, { button: 'right' }); await o.mouse.click(360, 290, { button: 'right' }).catch(() => {}); // a double right-click must not capture twice
+    await rightClick(o,360,290); await o.mouse.click(360, 290, { button: 'right' }).catch(() => {}); // a double right-click must not capture twice
     check('right-click on a selection captures and closes the selector', await gone('overlay.html'));
     await p.waitForFunction(n => document.querySelectorAll('#thumbs [data-item-id]').length > n, n0).catch(() => {});
     await p.waitForTimeout(800); const n1 = await count();

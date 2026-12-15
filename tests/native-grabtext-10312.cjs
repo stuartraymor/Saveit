@@ -4,6 +4,7 @@
 // keyboard, disposable profile, runtime copy only.
 // node tests/native-grabtext-10312.cjs <runtime Saveit.exe> <folder with ocr-bench pictures> <evidence folder>
 'use strict';
+const clipboardHelper=require('./native-clipboard-helper.cjs');
 const { _electron } = require('playwright'), fs = require('fs'), path = require('path');
 (async () => {
   const [exe, pics, out] = process.argv.slice(2); fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out, { recursive: true });
@@ -19,7 +20,7 @@ const { _electron } = require('playwright'), fs = require('fs'), path = require(
     await p.waitForFunction(() => document.body.dataset.catalogCount && window.__wf);
     const paste = async file => {
       const before = await p.evaluate(() => window.__wf.items.length);
-      await app.evaluate(({ clipboard, nativeImage }, f) => clipboard.writeImage(nativeImage.createFromPath(f)), file);
+      await clipboardHelper.writeImage(app,file);
       // with a picture open, Ctrl+V adds a layer to it (10.3.11); with the Library open it adds a new picture
       await p.locator('#libBtn').click(); await p.locator('#libModal').waitFor(); await p.evaluate(() => document.activeElement?.blur());
       // Ctrl+V while the Library window is open does not reach the page's paste handler here, so the same paste event is sent with the picture file
@@ -51,7 +52,7 @@ const { _electron } = require('playwright'), fs = require('fs'), path = require(
     check('table: cells of a row stay on that row, apart', /INV-2041\s+Northwind Traders\s+2026-11-03\s+\$1,284\.50/.test(text), rows[1]);
     check('table: $ amounts read with the $ sign', /\$1,284\.50/.test(text) && /\$12,005\.75/.test(text));
     check('table: result appears within 5 s', ms < 5000, ms + ' ms');
-    const clip = await app.evaluate(({ clipboard }) => clipboard.readText());
+    const clip = await clipboardHelper.readText(app);
     // Windows keeps clipboard text with CRLF line ends
     check('the text is on the clipboard', clip.replace(/\r\n/g, '\n').trim() === text.trim(), JSON.stringify(clip.slice(0, 80)));
     await closeText();
@@ -82,7 +83,10 @@ const { _electron } = require('playwright'), fs = require('fs'), path = require(
     await paste(path.join(pics, 'paragraph@1x.png'));
     await p.locator('#cv').click({ position: { x: 5, y: 5 } }).catch(() => {}); await p.keyboard.press('o');
     const b2 = await p.locator('#cv').boundingBox(), img = await p.evaluate(() => ({ w: window.__wf.cur.base.width, h: window.__wf.cur.base.height }));
-    const sx = b2.width / img.w, sy = b2.height / img.h; // paragraph text: 3 lines, about 22 px apart starting near y=18
+    // The paragraph fixture uses 620 CSS pixels plus 18px of padding on
+    // each side. Its bitmap includes the host display's scale factor.
+    const displayScale = img.w / (620 + 2 * 18);
+    const sx = b2.width / img.w, sy = b2.height / img.h * displayScale;
     await p.mouse.move(b2.x + 8 * sx, b2.y + 40 * sy); await p.mouse.down(); await p.mouse.move(b2.x + (img.w - 4) * sx, b2.y + 61 * sy, { steps: 8 }); await p.mouse.up();
     text = await grabbed(); fs.writeFileSync(path.join(out, 'paragraph-line2.txt'), text);
     check('a box around one line reads just that line', text.trim() === 'Press Print Screen to capture a region, or Shift + Print Screen', JSON.stringify(text));

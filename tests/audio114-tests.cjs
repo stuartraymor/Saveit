@@ -67,6 +67,108 @@ await test('Select all replaces a range and I/O replaces the clip selection befo
  await page.keyboard.press('i');await page.keyboard.press('ArrowRight');await page.keyboard.press('o');
  assert.deepEqual(await ev(()=>{const c=__T.audio;return[c.selectedClips,c.selection.s,c.selection.e,c.getProject().clips[0].start]}),[[],0,1,0]);
 });
+await test('Pausing a pending playback request prevents a late start',async()=>{
+ await fresh();
+ const result=await ev(async()=>{
+  const prepare=AudioFX.prepare,c=__T.audio;
+  let release;
+  AudioFX.prepare=()=>new Promise(r=>release=r);
+  try{
+   const job=c.play();await QA.until(()=>release);
+   const button=document.querySelector('[data-a=play]'),pendingState=button.dataset.state;
+   button.click();release();await job;
+   return [pendingState,c.playing,button.dataset.state]
+  }finally{release?.();AudioFX.prepare=prepare;c.pause()}
+ });
+ assert.deepEqual(result,['pause',false,'play']);
+});
+await test('Resuming Play selection stops at the original endpoint',async()=>{
+ await fresh(false,6);
+ const result=await ev(async()=>{
+  const c=__T.audio,button=document.querySelector('[data-a=play]');
+  c.selection={s:.5,e:2};document.querySelector('[data-a=playrange]').click();
+  await QA.until(()=>c.playing&&c.time>.6);button.click();const paused=c.time;
+  button.click();await QA.until(()=>c.playing);await QA.until(()=>!c.playing||c.time>2.1);
+  const result={paused,end:c.time,playing:c.playing};c.pause();return result
+ });
+ assert.ok(result.paused>.5&&result.paused<2);assert.equal(result.playing,false);near(result.end,2,.001);return result
+});
+await test('Play selection respects track scope and a mix adjustment preserves the loop start',async()=>{
+ await fresh(false,4);
+ const seen=await ev(async()=>{
+  const c=__T.audio,schedule=AudioEngine.schedule,seen=[];
+  await c.addSource(await fixture114(660,.1,4),'Music','stack',0);
+  AudioEngine.schedule=(...args)=>{
+   const graph=schedule(...args);seen.push([args[3],graph.srcs.length]);return graph
+  };
+  const play=()=>document.querySelector('[data-a=playrange]').click();
+  try{
+   c.selection={s:.25,e:1.8};play();await QA.until(()=>c.playing);c.pause();
+   c.setScope('all');document.querySelector('[data-r=loop]').click();play();
+   await QA.until(()=>c.playing&&c.time>.4);
+   document.querySelector('[data-mute]').click();
+   await QA.until(()=>seen.length>=4);
+   return seen.slice(0,4)
+  }finally{AudioEngine.schedule=schedule;c.pause()}
+ });
+ assert.deepEqual(seen.slice(0,2),[[.25,1],[.25,2]]);
+ assert.ok(seen[2][0]>.25);assert.deepEqual(seen[3],[.25,2]);return seen
+});
+await test('Cut never deletes the replacement selection while rendering a copy',async()=>{
+ await fresh();
+ const result=await ev(async()=>{
+  const c=__T.audio,mix=AudioEngine.mix;
+  await c.addSource(await fixture114(660,.1,3),'Music','stack',0);
+  let release;
+  AudioEngine.mix=async(...args)=>{await new Promise(r=>release=r);return mix(...args)};
+  try{
+   const [voice,music]=c.getProject().clips;
+   c.selectClip(voice.id);const cut=c.copySelected(true);await QA.until(()=>release);
+   c.selectClip(music.id);release();await cut;
+   return [c.getProject().clips.map(clip=>clip.name),c.selectedClips[0]===music.id]
+  }finally{release?.();AudioEngine.mix=mix}
+ });
+ assert.deepEqual(result,[['Narration','Music'],true])
+});
+await test('Clicking a playing waveform seeks, and Split follows the live playhead',async()=>{
+ await fresh(false,10);
+ await page.locator('[data-a=play]').click();
+ await page.waitForFunction(()=>__T.audio.playing&&__T.audio.time>.15);
+ const split=page.locator('[data-a=split]');
+ assert.ok(await split.isEnabled(),'Split stayed disabled after playback entered a clip');
+ const lane=await page.locator('.atrack94').first().boundingBox();
+ // Capture the scheduled offset so a failed seek cannot pass by simply playing for 5.5 seconds.
+ await ev(()=>{
+  window.schedule114=AudioEngine.schedule;window.seekOffset114=null;
+  AudioEngine.schedule=(...args)=>{window.seekOffset114=args[3];return schedule114(...args)}
+ });
+ try{
+  await page.mouse.click(lane.x+lane.width*.55,lane.y+lane.height*.5);
+  await page.waitForFunction(()=>seekOffset114!==null&&__T.audio.playing);
+  near(await ev(()=>seekOffset114),5.5,.04)
+ }finally{await ev(()=>{AudioEngine.schedule=schedule114})}
+ await page.waitForFunction(()=>__T.audio.time>5.5);
+ await split.click();
+ const clips=await ev(()=>{const c=__T.audio;c.pause();return c.getProject().clips.map(q=>[q.a,q.b])});
+ assert.equal(clips.length,2);assert.ok(clips[0][1]>=5.5&&clips[0][1]<10);
+ assert.equal(clips[0][1],clips[1][0]);return clips
+});
+await test('Escape and pointer cancellation end a range drag without a stuck selection',async()=>{
+ await fresh();await page.locator('[data-a=range]').click();
+ const lane=page.locator('.atrack94').first(),r=await lane.boundingBox();
+ const move=x=>page.mouse.move(r.x+r.width*x,r.y+r.height*.5);
+ for(const method of ['cancel','escape']){
+  await ev(()=>{__T.audio.selection={s:.5,e:1}});
+  await move(.55);await page.mouse.down();
+  try{
+   await move(.75);
+   if(method==='cancel')await lane.evaluate(el=>el.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true})));
+   else await page.keyboard.press('Escape');
+   await move(.95)
+  }finally{await page.mouse.up()}
+  assert.deepEqual(await ev(()=>{const s=__T.audio.selection;return s&&[s.s,s.e]}),method==='cancel'?[.5,1]:null)
+ }
+});
 await test('Short selections play from their own start',async()=>{
  await fresh();
  const at=await ev(async()=>{
@@ -141,6 +243,31 @@ await test('A selection stops on the audio clock while animation frames are susp
 });
 await test('New effect settings and rack bypass survive library reload',async()=>{await fresh();await page.locator('[data-applypreset114]').click();const r=await ev(async()=>{it114.audioProject.effectsBypassed114=true;await __T.persistNow(it114);const rec=await __T.dbRead(it114.id),again={...rec,_lazy:true};await __T.hydrate(again);return{same:JSON.stringify(again.audioProject)===JSON.stringify(it114.audioProject),duration:(await AEdit.mix(again)).duration}});assert.ok(r.same);assert.equal(r.duration,3)});
 await test('Studio layout fits desktop and compact sizes; effects and output remain accessible',async()=>{await fresh();await page.locator('[data-applypreset114]').click();for(const [w,h]of [[1440,1000],[1280,800],[800,600]]){await page.setViewportSize({width:w,height:h});await page.waitForTimeout(100);const r=await ev(()=>{const a=document.querySelector('.aside').getBoundingClientRect(),o=document.querySelector('.output114').getBoundingClientRect(),s=document.querySelector('.inspector-scroll114');return{overflow:document.documentElement.scrollWidth>innerWidth,output:o.bottom<=a.bottom+1,scroll:s.clientHeight,stage:document.querySelector('.alanes').clientHeight}});assert.ok(!r.overflow&&r.output&&r.scroll>30&&r.stage>45,JSON.stringify({w,h,...r}));await page.screenshot({path:path.join(out,'audio-studio-'+w+'.png')})}await page.setViewportSize({width:1440,height:1000})});
+await test('New recording silences playback first, captures two test microphones and releases both',async()=>{
+ await page.setViewportSize({width:960,height:580});await fresh(false,8);
+ await page.locator('.aadd').click();
+ await page.waitForFunction(()=>window.__openMics===2);
+ await page.screenshot({path:path.join(out,'compact-two-inputs.png')});
+ await ev(()=>{
+  window.recording114={levels:[],playing:null};
+  window.bench.recUI=active=>{if(active)recording114.playing=__T.audio.playing};
+  window.bench.recLevel=levels=>{if(levels.length===2&&levels.every(x=>x>0))recording114.levels=levels}
+ });
+ await page.locator('[data-a=play]').click();
+ await page.waitForFunction(()=>__T.audio.playing&&__T.audio.time>.1);
+ await page.locator('[data-a=rec]').click();
+ await page.waitForFunction(()=>recording114.playing!==null&&recording114.levels.length===2);
+ await page.waitForTimeout(850); // Let MediaRecorder collect real frames from both synthetic inputs.
+ await page.locator('#capBtn').click();
+ await page.waitForFunction(()=>__T.S.cur!==it114&&__T.audio?.getProject?.());
+ const result=await ev(async()=>{
+  const recorded=__T.S.cur;
+  return {...recording114,names:recorded.tracks.map(t=>t.name),durations:(await AEdit.buffers(recorded)).map(b=>b.duration)}
+ });
+ await page.locator('#mImg').click();await page.waitForFunction(()=>window.__openMics===0);
+ assert.equal(result.playing,false);assert.deepEqual(result.names,['Mic 1','Mic 2']);
+ assert.ok(result.durations.length===2&&result.durations.every(d=>d>.5));return result
+});
 results.push({name:'No renderer errors',pass:errors.length===0,errors});
 }finally{fs.writeFileSync(path.join(out,'audio114-results.json'),JSON.stringify({passed:results.filter(r=>r.pass).length,failed:results.filter(r=>!r.pass).length,results},null,2));await browser.close()}process.exitCode=results.some(r=>!r.pass)?1:0;
 })().catch(e=>{console.error(e);process.exitCode=1});

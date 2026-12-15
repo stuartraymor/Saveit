@@ -79,8 +79,10 @@ const { _electron } = require('playwright'), fs = require('fs'), path = require(
     await tw.evaluate(() => getSelection().removeAllRanges());
     await tw.locator('[data-tab=tools]').click(); await tw.locator('#table').click(); // 10.4.10: on the Tools tab
     check('Table turns the columns into a table', await tw.evaluate(() => document.querySelectorAll('#doc table tr').length >= 3 && document.querySelectorAll('#doc table tr')[1].children.length === 3), await tw.evaluate(() => document.getElementById('doc').innerHTML.slice(0, 200)));
-    await tw.locator('#copyAll').click(); await tw.waitForTimeout(300);
-    const clip = await app.evaluate(({ clipboard }) => ({ text: clipboard.readText(), html: clipboard.readHTML() }));
+    await tw.locator('#copyAll').click();
+    await tw.locator('.toast').filter({hasText:'All the text is copied'}).waitFor({timeout:5000});
+    const { readText, readHtml } = require('./native-clipboard-helper.cjs');
+    const clip = { text: await readText(app), html: await readHtml(app) };
     check('Copy all puts the text on the clipboard', /A-1007\s+Table lamp\s+\$84\.00/.test(clip.text), JSON.stringify(clip.text.slice(0, 80)));
     check('Copy all also puts the formatting (a table) on the clipboard', /<table/i.test(clip.html));
     await tw.locator('#tools').click(); await tw.locator('.menu button', { hasText: 'UPPERCASE' }).click();

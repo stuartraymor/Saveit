@@ -3,6 +3,7 @@
 // it, undo/redo, and copy the finished picture. Real Electron, disposable profile, runtime copy only.
 // node tests/native-workflow-paste-layer.cjs <runtime Saveit.exe> <evidence folder>
 'use strict';
+const clipboardHelper=require('./native-clipboard-helper.cjs');
 const { _electron } = require('playwright'), fs = require('fs'), path = require('path');
 (async () => {
   const [exe, out] = process.argv.slice(2); fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out, { recursive: true });
@@ -36,7 +37,7 @@ const { _electron } = require('playwright'), fs = require('fs'), path = require(
     check('thumbnail menu offers a Copy', rows.some(r => /^Copy( image)?\b/.test(r)), JSON.stringify(rows.map(r => r.split('\n')[0])));
     await menu.locator('button', { hasText: /^Copy/ }).first().click(); await p.waitForTimeout(600);
     check('copying from the strip does not switch the open picture', await p.evaluate(() => __wf.cur.id) === B.id);
-    const clip = await app.evaluate(({ clipboard }) => { const i = clipboard.readImage(); return i.isEmpty() ? null : i.getSize(); });
+    const clip = await clipboardHelper.size(app);
     check('the clipboard holds the first screenshot at full size', clip && clip.width === A.w && clip.height === A.h, JSON.stringify(clip));
     // 3. right-click the open picture > Paste
     const box = await p.locator('#cv').boundingBox(); const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
@@ -67,8 +68,8 @@ const { _electron } = require('playwright'), fs = require('fs'), path = require(
     await p.keyboard.press('Control+Y'); await p.waitForTimeout(300); check('Ctrl+Y brings it back', (await shapes()).length === s0 + 2);
     // 7. copy the finished picture; the first screenshot is untouched
     await p.keyboard.press('Control+Shift+C'); await p.waitForTimeout(800);
-    const out2 = await app.evaluate(({ clipboard }) => clipboard.readImage().getSize());
-    check('the combined picture copies at the second screenshot size', out2.width === B.w && out2.height === B.h, JSON.stringify(out2));
+    const out2 = await clipboardHelper.size(app);
+    check('the combined picture copies at the second screenshot size', out2 && out2.width === B.w && out2.height === B.h, JSON.stringify(out2));
     const aAfter = await p.evaluate(id => JSON.stringify(__wf.items.find(i => i.id === id).shapes.map(s => [s.t, s.x1, s.y1, s.x2, s.y2])), A.id);
     check('the first screenshot is unchanged', aAfter === aBefore, aAfter);
     await p.screenshot({ path: path.join(out, '2-final.png') });

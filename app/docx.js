@@ -362,7 +362,7 @@
     const sect = kid(body, 'sectPr'), pg = kid(sect, 'pgSz'), mar = kid(sect, 'pgMar'), page = {};
     if (pg) { const w = +att(pg, 'w'), hgt = +att(pg, 'h'); page.orientation = w > hgt ? 'landscape' : 'portrait'; const s = Math.min(w, hgt) / 1440, l = Math.max(w, hgt) / 1440;
       let best = 'letter', bd = 1e9; for (const k in PAGES) { const d = Math.abs(PAGES[k][0] - s) + Math.abs(PAGES[k][1] - l); if (d < bd) { bd = d; best = k; } } page.size = best; }
-    if (mar) { const m = +att(mar, 'left') / 1440; if (m > 0) page.margin = Math.max(0.25, Math.min(3, Math.round(m * 20) / 20)); }
+    if (mar) { const m = +att(mar, 'left') / 1440; if (m > 0) page.margin = Math.max(0.25, Math.min(3, Math.round(m * 100) / 100)); }
     // 10.5.3: sections. A paragraph that carries section settings ends its section; text in a section with two or more
     // columns comes back set in columns.
     const colsCss = sp => { const c = kid(sp, 'cols'), n = Math.min(8, +att(c, 'num') || 1); if (n < 2) return ''; const gap = +att(c, 'space'); return `column-count:${n};column-gap:${(gap > 0 ? gap / 1440 : 0.5).toFixed(2)}in${on(c) && att(c, 'sep') && !/^(0|false|off)$/i.test(att(c, 'sep')) ? ';column-rule:1px solid #8a9199' : ''}`; };

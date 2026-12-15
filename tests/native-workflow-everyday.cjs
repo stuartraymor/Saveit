@@ -3,6 +3,7 @@
 // Real Electron, disposable profile; Save writes into the evidence folder (the save dialog is answered by the test).
 // node tests/native-workflow-everyday.cjs <runtime Saveit.exe> <evidence folder>
 'use strict';
+const clipboardHelper=require('./native-clipboard-helper.cjs');
 const { _electron } = require('playwright'), fs = require('fs'), path = require('path');
 (async () => {
   const [exe, out] = process.argv.slice(2); fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out, { recursive: true });
@@ -55,8 +56,8 @@ const { _electron } = require('playwright'), fs = require('fs'), path = require(
     const png = fs.existsSync(savePath) ? fs.readFileSync(savePath) : null, pw = png && png.readUInt32BE(16), ph = png && png.readUInt32BE(20);
     check('Save PNG writes a PNG of the cropped picture', png && pw === cropped.w && ph === cropped.h, JSON.stringify({ pw, ph }));
     // Copy button
-    await p.locator('#copyBtn').click(); await p.waitForTimeout(600); const clip = await app.evaluate(({ clipboard }) => clipboard.readImage().getSize());
-    check('Copy puts the finished picture on the clipboard', clip.width === cropped.w && clip.height === cropped.h, JSON.stringify(clip));
+    await p.locator('#copyBtn').click(); await p.waitForTimeout(600); const clip = await clipboardHelper.size(app);
+    check('Copy puts the finished picture on the clipboard', clip && clip.width === cropped.w && clip.height === cropped.h, JSON.stringify(clip));
     // Library
     await p.locator('#libBtn').click(); const lib = p.locator('#libModal'); await lib.waitFor();
     const libCount = await lib.locator('[data-id],[data-item-id]').count(); check('Library opens and lists the captures', libCount >= 1, String(libCount));

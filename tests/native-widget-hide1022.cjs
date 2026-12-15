@@ -13,6 +13,9 @@ const { _electron } = require('playwright'), fs = require('fs'), path = require(
       await page.evaluate(() => window.bench.widgetOpen({ mode: 'image', area: 'region' }, { x: 11, y: 11 }));
       const w = await widgetPage(); check(`round ${round}: widget opens`, !!w); if (!w) break;
       await w.waitForSelector('#hide', { state: 'visible' }); await w.waitForTimeout(600);
+      // Reopening reuses the same window under the previous click position.
+      await w.mouse.move(10,10);
+      await w.waitForFunction(()=>!document.querySelector('#hide').matches(':hover'),null,{timeout:5000});
       const g = await w.evaluate(() => {
         const r = e => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom } }, h = r(document.getElementById('hide')), bar = r(document.getElementById('bar')), cs = getComputedStyle(document.getElementById('hide'));
         const overlaps = [...document.querySelectorAll('#bar button, #bar select, #bar label, #bar input')].filter(e => e.id !== 'hide' && e.offsetParent && (() => { const b = r(e); return b.l < h.r && b.r > h.l && b.t < h.b && b.b > h.t })()).map(e => e.id || e.tagName);
@@ -24,6 +27,9 @@ const { _electron } = require('playwright'), fs = require('fs'), path = require(
       check(`round ${round}: button covers no other control`, g.overlaps.length === 0, g.overlaps.join(','));
       await w.screenshot({ path: path.join(out, `widget-${round}.png`) });
       const before = await state(), editorBefore = before.find(s => s.url.includes('index.html'));
+      await w.hover('#hide');
+      await w.waitForFunction(()=>getComputedStyle(document.querySelector('#hide')).backgroundColor==='rgb(255, 90, 76)',null,{timeout:5000});
+      check(`round ${round}: close responds to hover`,await w.locator('#hide').evaluate(e=>e.matches(':hover')));
       await w.click('#hide');
       await new Promise(r => setTimeout(r, 600));
       const after = await state(), editorAfter = after.find(s => s.url.includes('index.html'));

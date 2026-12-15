@@ -3,20 +3,27 @@ const {chromium}=require('playwright'), fs=require('node:fs'), path=require('nod
 const out=path.resolve(process.argv[3]), seconds=Number(process.argv[4]||1800);
 fs.mkdirSync(out);
 (async()=>{
- const ctx=await chromium.launchPersistentContext(path.join(out,'profile'),{headless:true,executablePath:process.env.SAVEIT_BROWSER_PATH,args:['--autoplay-policy=no-user-gesture-required'],viewport:{width:1440,height:1000}});
+ const args=['--autoplay-policy=no-user-gesture-required'],device=process.argv.includes('--device');
+ if(device){
+  const wav=path.join(out,'tone.wav');
+  require('node:child_process').execFileSync(process.env.FFMPEG||'ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=30','-af','volume=5',wav],{windowsHide:true});
+  args.push('--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+wav);
+ }
+ const ctx=await chromium.launchPersistentContext(path.join(out,'profile'),{headless:true,executablePath:process.env.SAVEIT_BROWSER_PATH,args,viewport:{width:1440,height:1000}});
  try{
   const p=ctx.pages()[0],errors=[];
   p.on('pageerror',e=>{console.log('PAGE ERROR',e.message);errors.push(e.message)});
   p.on('console',msg=>{if(msg.text().startsWith('Recording '))console.log(msg.text())});
   await p.goto(process.argv[2]);
   await p.waitForFunction(()=>window.__T&&window.QA&&document.body.dataset.catalogCount);
-  await p.evaluate(async seconds=>{
+  await p.evaluate(async ({seconds,device})=>{
    for(const id of ['mic','sysAudio','clipOn','camOn'])document.getElementById(id).checked=false;
    const c=QA.canvas(640,360),g=c.getContext('2d'),ac=new AudioContext();
    await ac.resume();
    const osc=ac.createOscillator(),dest=ac.createMediaStreamDestination();
    osc.frequency.value=440;osc.connect(dest);osc.start();
-   const st=c.captureStream(15);st.addTrack(dest.stream.getAudioTracks()[0]);
+   const st=c.captureStream(15),input=device?await MediaDevices.prototype.getUserMedia.call(navigator.mediaDevices,{audio:{echoCancellation:false,autoGainControl:false,noiseSuppression:false}}):dest.stream;
+   st.addTrack(input.getAudioTracks()[0]);
    const lessons=['Open the work order','Read the revision','Check dimensions','Record the inspection','Save the report'];
    let start=performance.now(),paused=0,frames=0;
    function draw(){
@@ -40,8 +47,8 @@ fs.mkdirSync(out);
    await __T.persistNow(item);
    const stored=await __T.dbRead(item.id);
    if(!stored?.webm?.size||!stored?.mp4?.size)throw Error('Both recording formats must persist');
-   console.log('Recording stored '+JSON.stringify({frames,paused,mp4:stored.mp4.size,webm:stored.webm.size}));
-  },seconds);
+   console.log('Recording stored '+JSON.stringify({frames,paused,mp4:stored.mp4.size,webm:stored.webm.size,alerts:window.__toasts}));
+  },{seconds,device});
   for(const fmt of ['webm','mp4']){
    const file=path.join(out,'original.'+fmt);
    const size=await p.evaluate(fmt=>take[fmt].size,fmt);

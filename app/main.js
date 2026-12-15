@@ -525,7 +525,8 @@ const displayById = id => screen.getAllDisplays().find(x => x.id === id) || acti
 async function listWindowSources(size) {
   const own = new Set(BrowserWindow.getAllWindows().map(w => { try { return w.getMediaSourceId(); } catch (_) { return ''; } }));
   const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: size, fetchWindowIcons: true });
-  return sources.filter(s => !own.has(s.id) && s.name && !/^Saveit/.test(s.name) && !s.thumbnail.isEmpty());
+  // Electron can return an empty preview even when the window is capturable.
+  return sources.filter(s => !own.has(s.id) && s.name && !/^Saveit/.test(s.name));
 }
 // On Windows, request a still image at the physical DWM frame size. Video
 // capture rounds odd dimensions down to even numbers before the canvas sees them.
@@ -544,7 +545,8 @@ async function pickWindow(d) {
   const sources = await listWindowSources({ width: 720, height: 450 });
   if (!sources.length) throw new Error('No open windows were found to capture');
   const bg = await grabDisplay(d);
-  const list = sources.map(s => ({ id: s.id, name: s.name, thumb: s.thumbnail.toDataURL(), icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '' }));
+  const preview = image => image && !image.isEmpty() ? image.toDataURL() : '';
+  const list = sources.map(s => ({ id: s.id, name: s.name, thumb: preview(s.thumbnail), icon: preview(s.appIcon) }));
   return overlayWindow(d, 'picker.html', { bg: bg.resize({ width: Math.round(d.bounds.width / 2) }).toDataURL(), list });
 }
 
@@ -1024,19 +1026,43 @@ ipcMain.handle('copy-file', async (e, name, buf) => {
 });
 
 ipcMain.handle('app-version', () => app.getVersion());
-ipcMain.handle('clipboard-read', e => {
+// App-only updates can still be running on Electron 33. Keep the legacy
+// synchronous API until those installs have been upgraded through Setup.
+const { ClipboardItem } = require('electron');
+async function writePicture(image, text) {
+  if (image.isEmpty()) throw new Error('Empty image');
+  if (typeof ClipboardItem === 'function') {
+    const data = { 'image/png': new Blob([image.toPNG()], { type: 'image/png' }) };
+    if (text !== undefined) data['text/plain'] = new Blob([text], { type: 'text/plain' });
+    await clipboard.write([new ClipboardItem(data)]);
+  } else if (text === undefined) clipboard.writeImage(image);
+  else clipboard.write({ image, text });
+  return true;
+}
+ipcMain.handle('clipboard-read', async e => {
   if (!win || e.sender !== win.webContents) throw new Error('Invalid clipboard sender');
+  if (typeof ClipboardItem === 'function') {
+    const result = { image: null, text: '' };
+    for (const item of await clipboard.read()) {
+      if (!result.image && item.types.includes('image/png')) {
+        const png = await item.getType('image/png');
+        result.image = 'data:image/png;base64,' + Buffer.from(await png.arrayBuffer()).toString('base64');
+      }
+      if (!result.text && item.types.includes('text/plain')) {
+        result.text = (await (await item.getType('text/plain')).text()).slice(0, 16000000);
+      }
+    }
+    return result;
+  }
   const image = clipboard.readImage();
   return { image: image.isEmpty() ? null : image.toDataURL(), text: clipboard.readText().slice(0, 16000000) };
 });
 ipcMain.handle('clipboard-editable', (e, url, text) => {
   if (!win || e.sender !== win.webContents || typeof text !== 'string' || text.length > 16000000 || !/^data:image\/png;base64,/.test(url)) throw new Error('Invalid clipboard data');
   const image = nativeImage.createFromDataURL(url);
-  if (image.isEmpty()) throw new Error('Empty image');
-  clipboard.write({ image, text });
-  return true;
+  return writePicture(image, text);
 });
-ipcMain.handle('copy-image', (e, dataUrl) => { clipboard.writeImage(nativeImage.createFromDataURL(dataUrl)); return true; });
+ipcMain.handle('copy-image', (e, dataUrl) => writePicture(nativeImage.createFromDataURL(dataUrl)));
 ipcMain.on('recording', (e, on) => { recording = !!on; buildTrayMenu(); });
 
 function send(mode) {

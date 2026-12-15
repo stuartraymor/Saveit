@@ -92,7 +92,8 @@ video.player{max-width:100%;max-height:100%;margin:auto;display:block;background
 .backbar{background:var(--accent-soft);border:1px solid var(--accent);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px}
 #gOver{position:absolute;left:0;top:0;pointer-events:none;z-index:2}
 .gpage.drawing{cursor:crosshair}
-.gpage.drawing input,.gpage.drawing textarea,.gpage.drawing img{cursor:crosshair}
+.gpage.drawing img{cursor:crosshair}
+.gpage.drawing input,.gpage.drawing textarea{cursor:text}
 #pte{position:absolute;z-index:4;border:1px dashed #1677ff;background:rgba(255,255,255,.85);outline:none;resize:none;overflow:hidden;padding:0;margin:0;line-height:1.2;white-space:pre;font-weight:700}
 .gact button:disabled{opacity:.4;cursor:default}
 /* properties */
@@ -152,6 +153,17 @@ details.more summary{cursor:pointer;color:var(--muted);font-weight:700;font-size
 .lib .chips{display:flex;gap:6px;flex-wrap:wrap}
 .lib .chips button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
 .lib .grid{overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;padding:4px;min-height:120px}
+@media(max-width:1100px),(max-height:700px){
+  .modal .box.lib{max-height:calc(100vh - 32px);padding:12px}
+  .lib .lh,.lib .ltb,.lib .chips{gap:5px}
+  .lib .lh,.lib .ltb,.lib .lfold{margin-bottom:6px}
+  .lib .lh #libQ{flex:1 1 114px;min-width:105px;max-width:170px}
+  .lib .lh .btn,.lib .ltb .btn,.lib .chips .btn{padding:5px 7px}
+  .lib .ltb{padding:6px;gap:4px}
+  .lib .ltb .btn{font-size:12px;padding:6px 5px}
+  .lib .ltb .lsep{display:none}
+  .lib .ltb .chk{min-width:80px;margin-right:0}
+}
 .lib .card{cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--panel);overflow:hidden;position:relative;text-align:left;padding:0;color:var(--fg);font:inherit}
 .lib .card:hover,.lib .card:focus-visible{border-color:var(--accent);outline:none}
 .lib .card .im{height:104px;background:var(--panel-2) center/cover no-repeat}
@@ -268,6 +280,12 @@ details.more summary{cursor:pointer;color:var(--muted);font-weight:700;font-size
     <button class="btn" id="newBtn" title="Blank canvas"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Blank</button></div>
   </footer>
   <div class="support-footer109"><div class="status" id="status"></div>
+  <span id="librarySave" role="status" aria-live="polite" title="Automatic saves apply to the editable Library copy. Export a file separately."></span>
+  <style>
+    #librarySave{font-size:12px;color:var(--muted);white-space:nowrap}
+    #librarySave[data-state="error"]{color:#ff9c87}
+    @media(max-width:1040px){.app .support-footer109 .status{flex-basis:280px}}
+  </style>
 <style>.support-footer109{grid-area:status;display:flex;align-items:center;flex-wrap:wrap;background:var(--chrome);border-top:1px solid var(--line);min-width:0}.support-footer109 .status{flex:1 1 420px;min-width:0;border:0;padding:8px 16px;gap:6px 18px}.updbar103{display:flex;gap:8px;flex-wrap:wrap;padding:7px 14px;margin-left:auto}.updbar103 button{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:7px 11px;color:var(--fg);font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;min-height:32px}.updbar103 #updLink103{border-color:var(--accent);color:var(--accent)}.updbar103 button:hover{background:var(--panel-2);border-color:var(--accent)}.updbar103 button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.bug-dialog109{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:12px;padding:24px;width:440px;max-width:calc(100vw - 48px);line-height:1.5}.bug-dialog109::backdrop{background:#0009}.bug-dialog109 h2{margin-top:0}.bug-dialog109 .row{justify-content:flex-end;gap:8px;flex-wrap:wrap}
 .upd103 .upd-note{white-space:pre-wrap;max-height:230px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--panel-2);font-size:13px;line-height:1.5;margin:8px 0}.upd103 .upd-big{font-size:16px;margin:6px 0}.upd103 .upd-msg{margin:8px 0}.upd103 .upd-err{color:#ff8a80}.upd103 .row{margin-top:12px;gap:8px;justify-content:flex-end}.upd103 progress{width:100%;height:10px}</style>
 <nav class="updbar103" id="updbar103" aria-label="Help and updates"><button type="button" id="updLink103" title="See whether a newer version of Saveit is available">Check for Updates</button><button type="button" id="learnLink109" title="Open the Save It learning guide in your browser">Learning Guide</button><button type="button" id="bugLink109" title="Prepare a bug report on GitHub">Report a Bug</button></nav></div>
@@ -283,6 +301,7 @@ details.more summary{cursor:pointer;color:var(--muted);font-weight:700;font-size
 <script src="vedit2.js"></script>
 <script src="audiobar.js"></script>
 <script src="audio-timeline.js"></script>
+<script src="capture-sound.js"></script>
 <script src="aedit.js"></script>
 <script src="audio-effects.js"></script><script src="voice-effects.js"></script>
 <script src="audio-cleanup.js"></script>
@@ -346,7 +365,7 @@ function isBgPic(s){const it=S.cur;return !!(s&&s.t==='img'&&it&&it.base&&Math.m
 let dbp=null;const deletedItemIds=new Set();
 // Version 2 separates the small catalog from image/video payloads.
 let libraryPage=0;const LIB_PAGE=48,thumbCache=new Map(),pendingWrites=new Set();let openRequest=0,storageFailed=false;
-function storageError(e){storageFailed=true;console.error(e);toast('Save failed. Keep this window open and export your work. '+(e?.message||''),12000);document.querySelector('.brand')?.setAttribute('data-save-error','true');if(!document.querySelector('#saveAlert33')){const alert=document.createElement('div');alert.id='saveAlert33';alert.setAttribute('role','alert');alert.style.cssText='position:fixed;bottom:20px;left:20px;z-index:300;padding:12px;background:#522b25;color:white;border:1px solid #ff9c87;border-radius:8px';alert.innerHTML='Saving needs attention. Your work is still in this window. <button class="btn" id="retrySave33">Retry save</button>';alert.querySelector('button').onclick=()=>flushLibrary().then(()=>toast('Saved successfully.')).catch(storageError);document.body.append(alert)}}
+function storageError(e){storageFailed=true;librarySaveState(true);console.error(e);toast('Save failed. Keep this window open and export your work. '+(e?.message||''),12000);document.querySelector('.brand')?.setAttribute('data-save-error','true');if(!document.querySelector('#saveAlert33')){const alert=document.createElement('div');alert.id='saveAlert33';alert.setAttribute('role','alert');alert.style.cssText='position:fixed;bottom:20px;left:20px;z-index:300;padding:12px;background:#522b25;color:white;border:1px solid #ff9c87;border-radius:8px';alert.innerHTML='Saving needs attention. Your work is still in this window. <button class="btn" id="retrySave33">Retry save</button>';alert.querySelector('button').onclick=()=>flushLibrary().then(()=>toast('Saved successfully.')).catch(storageError);document.body.append(alert)}}
 function actionError(e){console.error(e);toast(e?.message||'That action could not be completed.',6000)}
 function idb(){if(dbp)return dbp;dbp=new Promise((resolve,reject)=>{const r=indexedDB.open('capture-bench',2);r.onupgradeneeded=()=>{for(const name of ['items','catalog'])if(!r.result.objectStoreNames.contains(name))r.result.createObjectStore(name,{keyPath:'id'})};r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error('Close other Saveit windows and try again.'))});return dbp}
 async function dbRead(id){const db=await idb();return new Promise((resolve,reject)=>{const r=db.transaction('items').objectStore('items').get(id);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})}
@@ -356,6 +375,15 @@ async function dbPut(rec){if(deletedItemIds.has(rec.id))return;const it=S.items.
 async function dbDel(id){deletedItemIds.add(id);try{const db=await idb();await new Promise((resolve,reject)=>{const t=db.transaction(['items','catalog'],'readwrite');for(const s of ['items','catalog'])t.objectStore(s).delete(id);t.oncomplete=resolve;t.onerror=()=>reject(t.error)})}catch(e){storageError(e)}}
 async function dbAll(){const db=await idb();return new Promise((resolve,reject)=>{const r=db.transaction('items').objectStore('items').getAll();r.onsuccess=()=>resolve(r.result||[]);r.onerror=()=>reject(r.error)})}
 const saveTimers={},dirtyItems33=new Set();
+// Report completion only after IndexedDB commits every current revision.
+function librarySaveState(failed=false){
+  const label=document.getElementById('librarySave');
+  const state=failed||storageFailed||document.getElementById('saveAlert33')?'error':
+    dirtyItems33.size||pendingWrites.size?'busy':'done';
+  if(label.dataset.state===state)return;
+  label.dataset.state=state;
+  label.textContent=state==='error'?'Save failed':state==='busy'?'Saving to Library…':'Saved to Library';
+}
 // Keep at most the latest PNG per live step. Pixel tools replace the canvas for
 // undo, except an active erase stroke, which also invalidates the entry below.
 const stepPngs = new WeakMap();
@@ -380,13 +408,15 @@ async function recordItem(it){if(it._lazy){const rec=await dbRead(it.id);if(!rec
 function clearGuideCover(g){
   thumbCache.delete(g.id);g._catalogThumb=null;g.thumb=null;
 }
-function persist(it){if(it.guide){it._thumb=null;if(it===it.guide.steps[0])clearGuideCover(it.guide);return persist(it.guide)}dirtyItems33.add(it.id);it._saveRevision=(it._saveRevision||0)+1;clearTimeout(saveTimers[it.id]);saveTimers[it.id]=setTimeout(()=>{delete saveTimers[it.id];persistNow(it).catch(storageError)},350)}
-async function persistNow(it){if(deletedItemIds.has(it.id)){dirtyItems33.delete(it.id);return}const revision=it._saveRevision||0;clearTimeout(saveTimers[it.id]);delete saveTimers[it.id];const job=idOp104(it.id,async()=>{
+function persist(it){if(it.guide){it._thumb=null;if(it===it.guide.steps[0])clearGuideCover(it.guide);return persist(it.guide)}dirtyItems33.add(it.id);librarySaveState();it._saveRevision=(it._saveRevision||0)+1;clearTimeout(saveTimers[it.id]);saveTimers[it.id]=setTimeout(()=>{delete saveTimers[it.id];persistNow(it).catch(storageError)},350)}
+async function persistNow(it){if(deletedItemIds.has(it.id)){dirtyItems33.delete(it.id);librarySaveState();return}const revision=it._saveRevision||0;clearTimeout(saveTimers[it.id]);delete saveTimers[it.id];const job=idOp104(it.id,async()=>{
   if(deletedItemIds.has(it.id))return;
   const rec=await recordItem(it);
   if(revision===(it._saveRevision||0))await dbPut(rec);
-});pendingWrites.add(job);try{await job;if(revision===(it._saveRevision||0))dirtyItems33.delete(it.id)}finally{pendingWrites.delete(job)}}
-async function flushLibrary(){storageFailed=false;await Promise.all([...pendingWrites,...idOps104.values()]);for(const id of [...dirtyItems33]){const it=S.items.find(i=>i.id===id);if(it)await persistNow(it);else dirtyItems33.delete(id)}await Promise.all([...pendingWrites]);if(storageFailed||dirtyItems33.size)throw Error('Saving did not finish. Retry closing after exporting your work.');document.querySelector('#saveAlert33')?.remove();document.querySelector('.brand')?.removeAttribute('data-save-error')}
+});pendingWrites.add(job);librarySaveState();let ok=false;
+  try{await job;if(revision===(it._saveRevision||0))dirtyItems33.delete(it.id);ok=true}
+  finally{pendingWrites.delete(job);librarySaveState(!ok)}}
+async function flushLibrary(){storageFailed=false;await Promise.all([...pendingWrites,...idOps104.values()]);for(const id of [...dirtyItems33]){const it=S.items.find(i=>i.id===id);if(it)await persistNow(it);else dirtyItems33.delete(id)}await Promise.all([...pendingWrites]);if(storageFailed||dirtyItems33.size)throw Error('Saving did not finish. Retry closing after exporting your work.');document.querySelector('#saveAlert33')?.remove();document.querySelector('.brand')?.removeAttribute('data-save-error');librarySaveState()}
 async function imageFromBlob(blob){const u=URL.createObjectURL(blob);try{const im=new Image();im.src=u;let tm;await Promise.race([im.decode(),new Promise((_,no)=>{tm=setTimeout(()=>no(Error('The capture took too long to load. Try opening it again.')),45000)})]).finally(()=>clearTimeout(tm));return canvasFrom(im)}finally{URL.revokeObjectURL(u)}}
 async function hydrate(it){if(!it||!it._lazy)return it;if(it._loading)return it._loading;it._loading=(async()=>{await idOps104.get(it.id);const r=await dbRead(it.id);if(!r)throw Error('The saved capture could not be found.');if(r.savedPath)it.savedPath=r.savedPath;if(r.kind==='image'){it.base=await imageFromBlob(r.png);if(r.blank)it.base._blank=true;it.width=it.base.width;it.height=it.base.height;it.shapes=r.shapes||[];it.fx=r.fx||FXBLANK();it.undo=[];it.redo=[]}else if(r.kind==='video'){Object.assign(it,{blob:r.blob,mp4:r.mp4,webm:r.webm,edit:r.edit,_edBlobs:r.editBlobs||{},url:URL.createObjectURL(r.blob)})}else if(r.kind==='text'){Object.assign(it,{text:r.text||'',html:r.html||'',src:r.src||null,thumb:r.thumb||it.thumb||null})}else if(r.kind==='audio'){Object.assign(it,{tracks:r.tracks||[],blob:r.blob,dur:r.dur||0,edit:r.edit||null,audioProject:r.audioProject||null,audioLegacy:r.audioLegacy||null,thumb:r.thumb||it.thumb||null})}else{it.steps=[];it.pageShapes=r.pageShapes||[];it.numColor=r.numColor;for(const st of r.steps||[])it.steps.push({id:st.id,kind:'image',name:'Step',title:st.title,text:st.text,base:await imageFromBlob(st.png),shapes:st.shapes||[],fx:st.fx||FXBLANK(),undo:[],redo:[],guide:it})}it._lazy=false;bumpItem(it);return it})();try{return await it._loading}finally{delete it._loading}}
 function metaItem(r){return{...r,_catalogThumb:r.thumb||null,_lazy:true,base:null,shapes:[],fx:FXBLANK(),undo:[],redo:[],steps:r.kind==='guide'?Array.from({length:r.stepCount||0},()=>({})):undefined,blob:r.kind==='video'||r.kind==='audio'?{size:r.bytes||0}:undefined,tracks:r.kind==='audio'?Array.from({length:r.sourceCount||r.trackCount||1},()=>({})):undefined}}
@@ -444,7 +474,8 @@ const trash=[];
 function syncUndoDel(){const b=$('#undoDelBtn');if(b){b.hidden=!trash.length;b.textContent='Undo delete'+(trash.length>1?' ('+trash.length+')':'')}const l=$('#libUndo');if(l)l.disabled=!trash.length}
 function deleteItems(list,quiet){list=list.filter(it=>S.items.includes(it));if(!list.length)return;
   const rec=list.map(it=>({it,i:S.items.indexOf(it)})).sort((a,b)=>a.i-b.i);
-  list.forEach(it=>{clearTimeout(saveTimers[it.id]);delete saveTimers[it.id];deletedItemIds.add(it.id);thumbCache.delete(it.id);S.items.splice(S.items.indexOf(it),1)});
+  list.forEach(it=>{clearTimeout(saveTimers[it.id]);delete saveTimers[it.id];dirtyItems33.delete(it.id);deletedItemIds.add(it.id);thumbCache.delete(it.id);S.items.splice(S.items.indexOf(it),1)});
+  librarySaveState();
   /* 10.4.3: an item not opened this session exists here only as its library card, so keep its stored data until Undo delete can no longer bring it back */
   rec.forEach(r=>{const id=r.it.id,lazy=r.it._lazy;r.done=idOp104(id,async()=>{const snap=lazy?(await dbSnap104(id).catch(()=>null))||r.it._snap104||null:null;await dbDel(id);return snap})});
   trash.push(rec);while(trash.length>20)trash.shift().forEach(r=>{if(r.it.url)URL.revokeObjectURL(r.it.url)});
@@ -461,14 +492,16 @@ async function dbRestore104(snap){const db=await idb();await new Promise((resolv
 function removeItem(it){const i=S.items.indexOf(it);if(i<0)return;S.items.splice(i,1);thumbCache.delete(it.id);dbDel(it.id);if(it.url)URL.revokeObjectURL(it.url);if(S.cur===it)openItem(S.items.find(i=>i.kind!=='text')||null);else renderTray()}
 // 8.07: effect sliders and colour pickers fire on every move; keep one undo step per burst of changes.
 let fxSnapT=0;function fxSnap(){if(Date.now()-fxSnapT>800)snap();fxSnapT=Date.now()}
-function snap(){const it=S.cur;if(it&&it.kind==='guide'){it.undo=it.undo||[];it.redo=[];it.undo.push({page:clone(it.pageShapes||[])});if(it.undo.length>100)it.undo.shift();return}if(!it||it.kind!=='image')return;it.undo.push({shapes:cloneShapes(it.shapes),base:it.base,fx:clone(it.fx),ws:S.ws?{ox:S.ws.ox,oy:S.ws.oy}:null,sn:S.stepNext});if(it.undo.length>100)it.undo.shift();it.redo=[];}
+function snap(){const it=S.cur;if(it&&it.kind==='guide'){rememberPage(it);return}if(!it||it.kind!=='image')return;it.undo.push({shapes:cloneShapes(it.shapes),base:it.base,fx:clone(it.fx),ws:S.ws?{ox:S.ws.ox,oy:S.ws.oy}:null,sn:S.stepNext});if(it.undo.length>100)it.undo.shift();it.redo=[];}
 function changed(){if(S.cur){persist(S.cur);thumbLater();}}
 let thumbT;function thumbLater(){clearTimeout(thumbT);thumbT=setTimeout(renderTray,400)}
 // A step operation owns just the affected step and its old index. Other steps
 // can still be added by the capture helper after this history entry was made.
-function rememberStep(g,step,index){
-  snap();Object.assign(g.undo.at(-1),{step,index});
+function rememberPage(g,before=g.pageShapes,extra={}){
+  g.undo=g.undo||[];g.redo=[];g.undo.push({page:clone(before||[]),...extra});
+  if(g.undo.length>100)g.undo.shift();
 }
+function rememberStep(g,step,index){rememberPage(g,g.pageShapes,{step,index})}
 function guideHistory(g,from,to){
   const {page,step,index}=from.pop(),inverse={page:clone(g.pageShapes||[])};
   if(step){
@@ -1248,10 +1281,21 @@ async function beginRecording(stream,recStream,cleanup,uiInfo,uiExtra){
     window.bench?.recUI(false);toast('Video was not ready. Recording did not start. Try again.',7000);return;
   }finally{clearTimeout(timer)}
   if($('#mic')?.checked){try{const {stream:m,fellBack}=await DEVICES.open('mic',devPick.mic);if(fellBack)toast('The chosen microphone was not found, so the default microphone is used.',5000);m.getAudioTracks().forEach(t=>recStream.addTrack(t))}catch(e){toast(e.message+' Recording without the microphone.',7000)}}
-  // one audio track mixes best; if several, mix them
   const aud=recStream.getAudioTracks();
-  let mixAc=null,mixedIn=[];
-  if(aud.length>1){try{const ac=new AudioContext(),dst=ac.createMediaStreamDestination();aud.forEach(t=>{ac.createMediaStreamSource(new MediaStream([t])).connect(dst);recStream.removeTrack(t)});recStream.addTrack(dst.stream.getAudioTracks()[0]);mixAc=ac;mixedIn=aud}catch(e){}}
+  let mixAc=null,bus=null;
+  if(aud.length){
+    try{
+      mixAc=CaptureSound.clock();
+      await mixAc.resume();
+      bus=CaptureSound.bus(mixAc,aud);await bus.ready();
+      recStream.addTrack(bus.stream.getAudioTracks()[0]);
+      aud.forEach(t=>recStream.removeTrack(t));
+    }catch(e){
+      bus?.close();mixAc?.close().catch(()=>{});cleanup?.();
+      for(const t of new Set([...aud,...stream.getTracks(),...recStream.getTracks()]))t.stop();
+      window.bench?.recUI(false);toast('Could not start the audio input. Check your recording devices and try again.',7000);return;
+    }
+  }
   const pick=l=>l.find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m));
   const types=[pick(['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm']),pick(['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4;codecs=avc1,opus','video/mp4;codecs=avc1','video/mp4'])].filter(Boolean);
   const recs=types.map(t=>{const r=new MediaRecorder(recStream,{mimeType:t}),ch=[];r.ondataavailable=e=>e.data.size&&ch.push(e.data);return{r,ch,type:t}});
@@ -1262,21 +1306,50 @@ async function beginRecording(stream,recStream,cleanup,uiInfo,uiExtra){
     tm=setInterval(()=>{if(!paused){secs++;bar.querySelector('.t').textContent=String(Math.floor(secs/60)).padStart(2,'0')+':'+String(secs%60).padStart(2,'0')}},1000);
     bar.addEventListener('click',e=>{const a=e.target.dataset.a;if(a==='stop')stop();if(a==='pause'){togglePause();e.target.textContent=paused?'Resume':'Pause'}});}
   let finished=false,recT0=0,recEnd=0,recPaused=0,recPauseAt=0;
-  const finalize=async()=>{if(finished)return;finished=true;if(tm)clearInterval(tm);if(bar)bar.remove();const camBlob=camRec?await Promise.race([camRec.done,new Promise(r=>setTimeout(()=>r(null),4000))]):null;try{if(cleanup)cleanup()}catch(e){}stream.getTracks().forEach(t=>t.stop());recStream.getTracks().forEach(t=>t.stop());mixedIn.forEach(t=>{try{t.stop()}catch(_){}});if(mixAc)mixAc.close().catch(()=>{});
-    if(window.bench){window.bench.setRecording(false);window.bench.recUI(false)}rec=null;setCapLabel();
+  const monitor=CaptureSound.watch(aud,()=>paused||!recT0?null:(performance.now()-recT0-recPaused)/1000);
+  const timing={};
+  const saved=msg=>{const note=monitor.note(timing);toast(note?msg+' '+note:msg,note?16000:6000)};
+  // Queue the finished item before releasing the Quit and Update guards.
+  // flushLibrary() can only protect a recording once persist() has seen it.
+  const storeTake=async camBlob=>{
     const blobs={};for(const x of recs)if(x.ch.length)blobs[/mp4/.test(x.type)?'mp4':'webm']=new Blob(x.ch,{type:x.type.split(';')[0]});
     // 10.1.1: write the length into the WebM so players can show it and seek
-    if(blobs.webm&&window.WebmFix&&recT0){const end=recEnd||performance.now(),ms=end-recT0-recPaused-(recPauseAt?end-recPauseAt:0);if(ms>0)blobs.webm=await WebmFix.fix(blobs.webm,ms)}
+    if(blobs.webm&&window.WebmFix&&recT0){
+      const end=recEnd||performance.now(),ms=end-recT0-recPaused-(recPauseAt?end-recPauseAt:0);
+      if(bus){
+        blobs.webm=await VExport.alignRecording(blobs.webm,ms,timing);
+        if(blobs.mp4)blobs.mp4=await VExport.alignAuxiliary(blobs.mp4,ms,timing);
+      }
+      if(ms>0)blobs.webm=await WebmFix.fix(blobs.webm,ms);
+    }
     const main=blobs.webm||blobs.mp4;if(!main){toast('The recording was empty, so nothing was saved.');return}
     const v=addVideo(main,null,await videoThumb(main));v.mp4=blobs.mp4||null;v.webm=blobs.webm||null;
     if(camBlob&&camBlob.size>2000){const o=camRec.o||{};v.edit={cam:{src:'scam',off:0,o:{mirror:o.mirror!==false}},look:{layout:'pip',bg:'black',pos:o.pos||'br',shape:o.shape==='rect'?'wide':o.shape==='circle'?'circle':(o.corners==='rounded'?'rounded':'square'),camSize:+o.size||22,round:true,shadow:true,border:o.border!==false}};v._edBlobs={scam:camBlob};openItem(v)}
-    persist(v);renderProps();
-    if(camBlob&&$('#clipOn').checked&&window.bench){toast('Putting the webcam into the recording for the clipboard… this can take a little while.',9000);try{let ctl=null;for(let i=0;i<40&&!(ctl=vid&&vid._ctl)?.needsRender?.();i++)await new Promise(r=>setTimeout(r,250));const o2=await ctl.renderBlob('mp4'),b=o2.mp4||o2.webm;const ok=await window.bench.copyFile(fileName(o2.mp4?'mp4':'webm'),await b.arrayBuffer());toast(ok?'Recording saved to Recent and copied to the clipboard.':'Recording saved to Recent. It could not be put on the clipboard.',6000)}catch(e){toast('Recording saved to Recent. It could not be put on the clipboard.',6000)}return}
-    if($('#clipOn').checked&&window.bench){const b=v.mp4&&VEdit.needsMp4Render(v)?await VEdit.copyClip(v,{newShape,drawShape,itemById:id=>S.items.find(x=>x.id===id),hydrate}):v.mp4||v.webm;const ok=await window.bench.copyFile(fileName(v.mp4?'mp4':'webm'),await b.arrayBuffer());toast(ok?'Recording saved to Recent and copied to the clipboard. Paste it into an email, Teams or a folder.':'Recording saved to Recent. It could not be put on the clipboard.',6000)}
-    else toast('Recording saved to Recent');};
+    persist(v);renderProps();return v;
+  };
+  const finalize=async()=>{
+    if(finished)return;
+    finished=true;
+    let camBlob,v;
+    try{
+      monitor.stop();if(tm)clearInterval(tm);if(bar)bar.remove();
+      if(rec){rec.finishing=true;setCapLabel()}
+      camBlob=camRec?await Promise.race([camRec.done,new Promise(r=>setTimeout(()=>r(null),4000))]):null;
+      try{cleanup?.()}catch(_){}
+      stream.getTracks().forEach(t=>t.stop());recStream.getTracks().forEach(t=>t.stop());
+      bus?.close();aud.forEach(t=>{try{t.stop()}catch(_){}});mixAc?.close().catch(()=>{});
+      window.bench?.recUI(false);
+      v=await storeTake(camBlob);
+    }finally{
+      rec=null;setCapLabel();window.bench?.setRecording(false);
+    }
+    if(!v)return;
+    if(camBlob&&$('#clipOn').checked&&window.bench){toast('Putting the webcam into the recording for the clipboard… this can take a little while.',9000);try{let ctl=null;for(let i=0;i<40&&!(ctl=vid&&vid._ctl)?.needsRender?.();i++)await new Promise(r=>setTimeout(r,250));const o2=await ctl.renderBlob('mp4'),b=o2.mp4||o2.webm;const ok=await window.bench.copyFile(fileName(o2.mp4?'mp4':'webm'),await b.arrayBuffer());saved(ok?'Recording saved to Recent and copied to the clipboard.':'Recording saved to Recent. It could not be put on the clipboard.',6000)}catch(e){saved('Recording saved to Recent. It could not be put on the clipboard.')}return}
+    if($('#clipOn').checked&&window.bench){const b=v.mp4&&VEdit.needsMp4Render(v)?await VEdit.copyClip(v,{newShape,drawShape,itemById:id=>S.items.find(x=>x.id===id),hydrate}):v.mp4||v.webm;const ok=await window.bench.copyFile(fileName(v.mp4?'mp4':'webm'),await b.arrayBuffer());saved(ok?'Recording saved to Recent and copied to the clipboard. Paste it into an email, Teams or a folder.':'Recording saved to Recent. It could not be put on the clipboard.',6000)}
+    else saved('Recording saved to Recent.');};
   let stopped=0;
   const stop=()=>{if(finished)return;if(!recEnd)recEnd=performance.now();try{if(camRec&&camRec.r.state!=='inactive'){if(camRec.r.state==='paused')camRec.r.resume();camRec.r.stop()}}catch(e){}for(const x of recs){try{if(x.r.state==='paused')x.r.resume();if(x.r.state!=='inactive'){x.r.requestData();x.r.stop()}}catch(e){}}setTimeout(finalize,2500)};
-  const togglePause=()=>{if(mr.state==='inactive')return;paused=!paused;{const now=performance.now();if(paused)recPauseAt=now;else if(recPauseAt){recPaused+=now-recPauseAt;recPauseAt=0}}for(const x of [...recs,...(camRec?[camRec]:[])]){try{paused?x.r.pause():x.r.resume()}catch(e){}}if(window.bench)window.bench.recState(paused?'paused':'recording')};
+  const togglePause=()=>{if(mr.state==='inactive')return;paused=!paused;monitor.reset();{const now=performance.now();if(paused)recPauseAt=now;else if(recPauseAt){recPaused+=now-recPauseAt;recPauseAt=0}}for(const x of [...recs,...(camRec?[camRec]:[])]){try{paused?x.r.pause():x.r.resume()}catch(e){}}if(window.bench)window.bench.recState(paused?'paused':'recording')};
   stream.getVideoTracks()[0].addEventListener('ended',stop);
   for(const x of recs)x.r.onstop=()=>{if(++stopped>=recs.length)setTimeout(finalize,50)};
   recT0=performance.now();for(const x of recs)x.r.start(1000);if(camRec)try{camRec.r.start(1000)}catch(e){}rec={mr,stop,togglePause};setCapLabel();
@@ -1285,26 +1358,32 @@ async function beginRecording(stream,recStream,cleanup,uiInfo,uiExtra){
 function videoThumb(blob){return new Promise(res=>{const v=document.createElement('video');v.muted=true;v.src=URL.createObjectURL(blob);v.onloadeddata=()=>{v.currentTime=Math.min(.5,(v.duration||1)/2)};v.onseeked=()=>{try{const c=canvasFrom(v,192,Math.round(192*v.videoHeight/v.videoWidth)||108);res(c.toDataURL('image/jpeg',.7))}catch(e){res('')}URL.revokeObjectURL(v.src)};v.onerror=()=>res('');setTimeout(()=>res(''),4000)})}
 function grabFrame(){if(!vid)return;try{const c=(vid._ctl&&vid._ctl.grab)?vid._ctl.grab():canvasFrom(vid);addImage(c,'Frame '+stamp())}catch(e){toast('Could not grab this frame.')}}
 const CAP_SVG98=$('#capBtn svg').outerHTML;
-function setCapLabel(){const b=$('#capBtn'),a=S.mode==='audio';b.classList.toggle('rec',S.mode==='video'||a);const gt=!a&&S.mode!=='video'&&$('#area').value==='text';$('#capLbl').textContent=rec?'Stop':(a?'Record audio':S.mode==='video'?'Record':gt?'Grab text':'Capture'); // 10.3.12: same label as the widget's button for Selection > Grab text
+function setCapLabel(){const b=$('#capBtn'),a=S.mode==='audio';b.classList.toggle('rec',S.mode==='video'||a);const gt=!a&&S.mode!=='video'&&$('#area').value==='text';$('#capLbl').textContent=rec?.finishing?'Finishing…':rec?'Stop':(a?'Record audio':S.mode==='video'?'Record':gt?'Grab text':'Capture'); // 10.3.12: same label as the widget's button for Selection > Grab text
   const svg=b.querySelector('svg'),want=a&&!rec?AUDIOBAR.MIC_SVG:CAP_SVG98;if(svg&&svg.outerHTML!==want)svg.outerHTML=want;b.title=a?'Record audio with the microphones chosen beside it (Ctrl+Shift+X)':gt?'Grab text: select an area of the screen and copy the text in it (Ctrl+Shift+X)':'Capture (Ctrl+Shift+X)'}
 $('#area').addEventListener('change',setCapLabel);
 $('#capBtn').onclick=()=>{if(rec){rec.stop();return}S.mode==='audio'?startAudioRec():S.mode==='video'?startRec():captureImage()};
 // 9.9: quick audio recording from the capture bar. Each microphone and the computer sound become their own track.
 // 10.3.10: a second click or hotkey while the microphone or screen picker is still opening must not start a second recorder
 let audioRecStarting=false;
-async function startAudioRec(){if(rec||audioRecStarting)return;const o=audioBar98.get(),delay=+$('#delay').value||0;audioBar98.stop();let ctl;audioRecStarting=true;
+async function startAudioRec(){if(rec||audioRecStarting)return;aud?.ctl?.pause?.();const o=audioBar98.get(),delay=+$('#delay').value||0;audioBar98.stop();let ctl;audioRecStarting=true;
   try{ctl=await AEdit.record({mics:o.mics,sys:o.sys,warn:m=>toast(m,7000),onLevel:lv=>{try{window.bench?.recLevel?.(lv)}catch(_){}}})}
   catch(e){audioRecStarting=false;toast('Could not start recording: '+(e.message||e),7000);audioBar98.setActive(false);audioBar98.setActive(S.mode==='audio');return}
   audioRecStarting=false;
-  let started=false,cancelled=false;
+  let started=false,cancelled=false,stopping=false;
   const finish=tracks=>{rec=null;setCapLabel();if(window.bench){window.bench.setRecording(false);window.bench.recUI(false)}
     if(tracks&&tracks.length){S.audioHome=false;addAudio(tracks,'Audio '+stamp())}else if(tracks)toast('Nothing was recorded.');audioBar98.setActive(false);audioBar98.setActive(S.mode==='audio')};
-  rec={audio:true,ctl,stop:async()=>{if(!started){cancelled=true;ctl.cancel();finish(null);return}finish(await ctl.stop())},
+  rec={audio:true,ctl,stop:async()=>{
+      if(stopping)return;
+      stopping=true;
+      if(!started){cancelled=true;ctl.cancel();finish(null);return}
+      try{finish(await ctl.stop())}catch(e){finish(null);toast('Could not finish recording. '+(e.message||e),9000)}
+    },
     togglePause:()=>{if(!started)return;ctl.paused?ctl.resume():ctl.pause();try{window.bench?.recState(ctl.paused?'paused':'recording')}catch(_){}}};
   setCapLabel();
   if(window.bench){window.bench.setRecording(true);window.bench.recUI(true,null,{audio:true,tracks:ctl.parts,countdown:delay})}
   else toast('Recording audio… press Stop when you are done.',4000);
-  const begin=()=>{if(cancelled)return;started=true;ctl.start()};delay?setTimeout(begin,delay*1000):begin()}
+  const begin=()=>{if(cancelled)return;try{ctl.start();started=true}catch(e){finish(null);toast('Could not start recording. '+(e.message||e),9000)}};
+  delay?setTimeout(begin,delay*1000):begin()}
 function syncAreaOptions(){const v=S.mode==='video',a98=S.mode==='audio';$('.tleft').classList.toggle('amode',a98);$('#area').closest('label').hidden=a98;$('#clipWrap').hidden=a98||v;audioBar98.setActive(a98);$('#curWrap').hidden=a98;$('#cursorOn').disabled=v;$('#curWrap').title=v?'Windows always includes the mouse pointer in screen recordings. This option applies to screenshots.':'Show the mouse pointer in screenshots';$('#camWrap').hidden=!v;$('#sysWrap').hidden=!v;$('#micWrap').hidden=!v;
   for(const val of ['steps','text','scroll']){const o=$('#area').querySelector(`option[value="${val}"]`);o.hidden=o.disabled=v}if(v&&['steps','text','scroll'].includes($('#area').value))$('#area').value='region';saveOpts();try{setCapLabel()}catch(e){}if(v)refreshDevices()}
 // ---------- recording devices ----------
@@ -2239,7 +2318,12 @@ function renderGuide(){const g=S.cur;if(!g||g.kind!=='guide')return;const G=$('#
       persist(g);renderGuide();renderTray();renderGuideProps($('#props'),g);if(a==='up'||a==='down')showGuideStep(g,st,a)})});
   const pg=$('#gpage');pg.classList.toggle('drawing',S.tool!=='select');
   pg.addEventListener('pointerdown',pageDown,true);
-  pg.addEventListener('mousedown',e=>{if(S.tool!=='select'&&PAGE_TOOLS.includes(S.tool)&&!e.target.closest('button'))e.preventDefault()},true);pg.addEventListener('dblclick',pageDbl);
+  pg.addEventListener('keydown',e=>{
+    if((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='s'&&e.target.matches('input,textarea')){
+      e.preventDefault();e.stopPropagation();if(e.target.id==='pte')e.target.blur();e.shiftKey?saveAs():save();
+    }
+  },true);
+  pg.addEventListener('mousedown',e=>{if(S.tool!=='select'&&PAGE_TOOLS.includes(S.tool)&&!guideField(e))e.preventDefault()},true);pg.addEventListener('dblclick',pageDbl);
   try{new ResizeObserver(()=>drawPage()).observe(pg)}catch(e){}
   drawPage();
 }
@@ -2254,7 +2338,7 @@ function anchorTops(){
   document.querySelectorAll('#gpage .gstep').forEach(sec=>{
     const text=sec.querySelector('.gtx'),wrap=sec.querySelector('.gimgwrap'),image=wrap.offsetTop;
     const extra=Math.max(0,text.offsetHeight-Math.round(parseFloat(getComputedStyle(text).minHeight)));
-    m.set(sec.dataset.id,{top:sec.offsetTop,image,extra,left:wrap.offsetLeft,width:wrap.offsetWidth});
+    m.set(sec.dataset.id,{top:sec.offsetTop,image,extra,left:wrap.offsetLeft,width:wrap.offsetWidth,height:wrap.offsetHeight});
   });return m;
 }
 // For marks drawn on a screenshot, use its original frame for both
@@ -2273,7 +2357,11 @@ function pageGeom(){const pg=$('#gpage');return pg?{w:pg.clientWidth,h:pg.client
 function drawPage(){const g=S.cur,cv2=$('#gOver');if(!g||g.kind!=='guide'||!cv2)return;const {w,h}=pageGeom(),dpr=devicePixelRatio||1;
   if(cv2.width!==Math.round(w*dpr)||cv2.height!==Math.round(h*dpr)){cv2.width=Math.round(w*dpr);cv2.height=Math.round(h*dpr);cv2.style.width=w+'px';cv2.style.height=h+'px'}
   const c=cv2.getContext('2d');c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,w,h);paintPageShapes(c,g,anchorTops(),true);status()}
-function paintPageShapes(c,g,tops,ui){const all=[...(g.pageShapes||[])];if(ui&&S.pdrag&&S.pdrag.preview)all.push(S.pdrag.preview);
+function paintPageShapes(c,g,tops,ui){const all=[...(g.pageShapes||[])];if(ui&&S.pdrag?.preview){
+    // drawShape grows a callout to fit its text. Keep that minimum height
+    // out of the raw pointer coordinates used to detect a single click.
+    const p=S.pdrag.preview;all.push(p.t==='callout'?{...p}:p);
+  }
   for(const s of all){const f=pageFrame(tops,s);c.save();c.translate(f.x,f.y);c.scale(f.k,f.k);drawShape(c,s,c.canvas);c.restore()}
   if(ui&&S.sel&&g.pageShapes.includes(S.sel)){const s=S.sel,f=pageFrame(tops,s),b=bbox(s);c.save();c.translate(f.x,f.y);c.scale(f.k,f.k);c.strokeStyle='#1677ff';c.lineWidth=1.2;c.setLineDash([5,4]);c.strokeRect(b.x-4,b.y-4,b.w+8,b.h+8);c.setLineDash([]);
     for(const [k,x,y] of handles(s)){c.fillStyle=k==='tail'?'#f5c400':'#fff';c.beginPath();c.rect(x-5,y-5,10,10);c.fill();c.stroke()}c.restore()}}
@@ -2286,14 +2374,15 @@ function pageHit(px,py,t=anchorTops()){const g=S.cur;
     const b=bbox(s);if(x>=b.x-tol&&x<=b.x+b.w+tol&&y>=b.y-tol&&y<=b.y+b.h+tol)return s}return null}
 function pageHandle(px,py,tops){const s=S.sel;if(!s||!S.cur.pageShapes.includes(s))return null;const f=pageFrame(tops,s);for(const [k,hx,hy] of handles(s))if(Math.abs(px-f.x-hx*f.k)<8&&Math.abs(py-f.y-hy*f.k)<8)return k;return null}
 let pageWarned=false;
-function pageDown(e){const g=S.cur;if(!g||g.kind!=='guide'||e.button!==0)return;if(e.target.closest('button'))return;
+function guideField(e){return e.target.closest('button,#pte')||(!e.altKey&&e.target.matches('input,textarea'))}
+function pageDown(e){const g=S.cur;if(!g||g.kind!=='guide'||e.button!==0||guideField(e)||S.pdrag)return;
   const {x,y}=pagePt(e),t=S.tool,tops=anchorTops();
   if(!PAGE_TOOLS.includes(t)){if(!pageWarned){toast('Blur, Spotlight, Magnify, Selection and Crop work on one screenshot. Use Edit image on that step.',5000);pageWarned=true}return}
   const hk=pageHandle(x,y,tops);
-  if(hk){e.preventDefault();e.stopPropagation();snap();S.pdrag={mode:'handle',k:hk,s:S.sel,b0:selBox(S.sel),s0:clone(S.sel)};capturePage(e);return}
+  if(hk){e.preventDefault();e.stopPropagation();S.pdrag={mode:'handle',k:hk,s:S.sel,b0:selBox(S.sel),s0:clone(S.sel)};capturePage(e);return}
   const hitS=pageHit(x,y,tops);
   if(t==='select'||(hitS&&hitS===S.sel&&!['step','stamp'].includes(t))){if(!hitS){if(S.sel){S.sel=null;drawPage();renderProps()}return}
-    e.preventDefault();e.stopPropagation();document.activeElement&&document.activeElement.blur&&document.activeElement.blur();S.sel=hitS;snap();S.pdrag={mode:'move',s:hitS,lx:x,ly:y,moved:false,scale:pageFrame(tops,hitS).k};capturePage(e);drawPage();renderProps();return}
+    e.preventDefault();e.stopPropagation();document.activeElement&&document.activeElement.blur&&document.activeElement.blur();S.sel=hitS;S.pdrag={mode:'move',s:hitS,s0:clone(hitS),lx:x,ly:y,moved:false,scale:pageFrame(tops,hitS).k};capturePage(e);drawPage();renderProps();return}
   e.preventDefault();e.stopPropagation();document.activeElement&&document.activeElement.blur&&document.activeElement.blur();
   const anchor=anchorAt(y,tops),r=tops.get(anchor),onImage=!!r&&y>=r.image;
   const top=r?r.top+(onImage?r.extra:0):0,ly=y-top;
@@ -2303,7 +2392,25 @@ function pageDown(e){const g=S.cur;if(!g||g.kind!=='guide'||e.button!==0)return;
   if(t==='text'){s.txt='';startPageText(s,true);return}
   S.sel=null;S.pdrag={mode:'draw',preview:s,top};capturePage(e);drawPage()}
 function nextPageStep(){return 1+Math.max(0,...S.cur.pageShapes.filter(s=>s.t==='step').map(s=>s.n||0))}
-function capturePage(e){const mv=ev=>pageMove(ev),up=ev=>{removeEventListener('pointermove',mv,true);removeEventListener('pointerup',up,true);pageUp(ev)};addEventListener('pointermove',mv,true);addEventListener('pointerup',up,true)}
+function capturePage(e){
+  const g=S.cur,d=S.pdrag,events=new AbortController(),opts={signal:events.signal,capture:true};
+  const cancel=()=>{
+    events.abort();
+    if(S.pdrag!==d)return;
+    S.pdrag=null;
+    if(d.s0){const i=g.pageShapes.indexOf(d.s);if(i>=0)g.pageShapes[i]=d.s0}
+    if(S.cur===g){S.sel=null;drawPage();renderProps()}
+  };
+  addEventListener('pointermove',ev=>{if(S.cur!==g||S.pdrag!==d)return cancel();if(ev.pointerId===e.pointerId)pageMove(ev)},opts);
+  addEventListener('pointerup',ev=>{
+    if(ev.pointerId!==e.pointerId)return;
+    if(S.cur!==g||S.pdrag!==d)return cancel();
+    events.abort();pageUp(ev);
+  },opts);
+  addEventListener('pointercancel',ev=>{if(ev.pointerId===e.pointerId)cancel()},opts);
+  addEventListener('blur',cancel,{signal:events.signal});
+  addEventListener('keydown',ev=>{if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();cancel()}},opts);
+}
 function pageMove(e){const d=S.pdrag;if(!d)return;const {x,y}=pagePt(e);
   if(d.mode==='draw'){const s=d.preview,ly=y-d.top;if(s.t==='pen')s.pts.push([x,ly]);else{let X=x,Y=ly;if(e.shiftKey){if(s.t==='arrow'||s.t==='line'){const a=Math.round(Math.atan2(Y-s.y1,X-s.x1)/(Math.PI/4))*(Math.PI/4),l=Math.hypot(X-s.x1,Y-s.y1);X=s.x1+Math.cos(a)*l;Y=s.y1+Math.sin(a)*l}else{const m=Math.max(Math.abs(X-s.x1),Math.abs(Y-s.y1));X=s.x1+Math.sign(X-s.x1||1)*m;Y=s.y1+Math.sign(Y-s.y1||1)*m}}s.x2=X;s.y2=Y}drawPage();return}
   if(d.mode==='move'){const dx=x-d.lx,dy=y-d.ly;d.lx=x;d.ly=y;d.moved=true;moveShape(d.s,dx/d.scale,dy/d.scale);drawPage();return}
@@ -2311,13 +2418,25 @@ function pageMove(e){const d=S.pdrag;if(!d)return;const {x,y}=pagePt(e);
     if(k==='p1'){s.x1=lx;s.y1=ly}else if(k==='p2'){s.x2=lx;s.y2=ly}else if(k==='c'){s.cx=lx;s.cy=ly}else if(k==='tail'){s.tx=lx;s.ty=ly}
     else resizeByHandle(s,d,lx,ly,e.shiftKey);drawPage()}}
 function pageUp(e){const d=S.pdrag;S.pdrag=null;if(!d)return;const g=S.cur;
-  if(d.mode==='draw'){const s=d.preview,r=norm(s),tiny=s.t==='pen'?s.pts.length<2:(r.w<3&&r.h<3);
+  if(d.mode==='draw'){const s=d.preview,r=norm(s),tiny=s.t==='pen'?s.pts.length<2:s.t==='callout'?(r.w<24||r.h<24):(r.w<3&&r.h<3);
     if(tiny&&s.t!=='callout'){drawPage();return}
-    if(s.t==='callout'){if(tiny){s.tx=s.x1;s.ty=s.y1;s.x1=s.tx+40;s.y1=s.ty-130;s.x2=s.x1+260;s.y2=s.y1+90}else{s.tx=r.x-Math.min(60,r.w*.3);s.ty=r.y+r.h+Math.min(60,r.h*.6)}s.txt='';snap();g.pageShapes.push(s);S.sel=s;drawPage();startPageText(s,false);return}
+    if(s.t==='callout'){if(tiny){
+      const a=anchorTops().get(s.anchor),img=s.imageFrame;
+      const left=img?.left||0,top=img?.top||-d.top,right=left+(img?.width||$('#gpage').clientWidth),bottom=top+(img?a.height:$('#gpage').clientHeight);
+      const w=Math.max(80,Math.min(260,right-left-8)),h=Math.max(50,Math.min(90,bottom-top-8));
+      s.tx=s.x1;s.ty=s.y1;
+      s.x1=Math.max(left+4,Math.min(right-w-4,s.tx+40+w<right?s.tx+40:s.tx-40-w));
+      s.y1=Math.max(top+4,Math.min(bottom-h-4,s.ty-40-h>top?s.ty-40-h:s.ty+40));
+      s.x2=s.x1+w;s.y2=s.y1+h;
+    }else{s.tx=r.x-Math.min(60,r.w*.3);s.ty=r.y+r.h+Math.min(60,r.h*.6)}s.txt='';snap();g.pageShapes.push(s);S.sel=s;drawPage();startPageText(s,true);return}
     snap();g.pageShapes.push(s);S.sel=s;drawPage();renderProps();changed();return}
-  if(d.mode==='move'&&!d.moved)g.undo.pop();
+  if(d.s0){
+    // A click that only selects a mark should leave undo and redo untouched.
+    if(JSON.stringify(d.s0)===JSON.stringify(d.s))return;
+    rememberPage(g,g.pageShapes.map(s=>s===d.s?d.s0:s));
+  }
   changed();renderProps()}
-function pageDbl(e){const {x,y}=pagePt(e),s=pageHit(x,y);if(s&&(s.t==='text'||s.t==='callout')){e.preventDefault();S.sel=s;startPageText(s,false)}}
+function pageDbl(e){if(guideField(e))return;const {x,y}=pagePt(e),s=pageHit(x,y);if(s&&(s.t==='text'||s.t==='callout')){e.preventDefault();S.sel=s;startPageText(s,false)}}
 let pEditing=null;
 function startPageText(s,isNew){const pg=$('#gpage');let ta=$('#pte');if(!ta){ta=document.createElement('textarea');ta.id='pte';ta.spellcheck=false;pg.appendChild(ta)}
   pEditing={s,isNew};const f=pageFrame(anchorTops(),s);ta.style.transformOrigin='top left';ta.style.transform='scale('+f.k+')';ta.value=s.txt||'';ta.style.font=fontSpec(s);ta.style.color=s.t==='callout'?contrast(s.fill&&s.fill!=='none'?s.fill:'#ffffff'):s.c;if(s.t==='callout')ta.style.background=s.fill&&s.fill!=='none'?s.fill:TYPE_TINT;
@@ -2327,13 +2446,13 @@ function startPageText(s,isNew){const pg=$('#gpage');let ta=$('#pte');if(!ta){ta
   ta.oninput=size;ta.onkeydown=ev=>{ev.stopPropagation();if(ev.key==='Escape'||(ev.key==='Enter'&&(ev.ctrlKey||ev.metaKey))){ev.preventDefault();ta.blur()}};
   ta.onblur=()=>{const v=ta.value;ta.remove();const ed=pEditing;pEditing=null;if(!ed)return;const g=S.cur;
     if(ed.s.t==='text'){if(ed.isNew){if(v.trim()){snap();ed.s.txt=v;ed.s._w=null;g.pageShapes.push(ed.s);S.sel=ed.s}}else{snap();ed.s.txt=v;ed.s._w=null;if(!v.trim()){g.pageShapes.splice(g.pageShapes.indexOf(ed.s),1);S.sel=null}}}
-    else ed.s.txt=v;drawPage();renderProps();changed()};
+    else{if(!ed.isNew&&ed.s.txt!==v)snap();ed.s.txt=v}drawPage();renderProps();changed()};
   setTimeout(()=>ta.focus(),0)}
 function renderGuideProps(P,g){
   P.innerHTML=`<div class="grp"><h3>Step guide</h3><p class="hint">${g.steps.length} step${g.steps.length===1?'':'s'}. Type a title and instructions under each number. Pick any tool in the ribbon to draw right on the page.</p>
     <div class="row"><button class="btn pri" id="gAdd">Add step</button><select id="gAddMode" aria-label="Capture type for new step"><option value="region">Region</option><option value="window">Window</option><option value="screen">Full screen</option></select></div>
     <div class="row"><button class="btn" id="gSteps" title="Capture several steps by clicking">Capture more steps</button><button class="btn" id="gPasteEnd" ${S.stepClip?'':'disabled'} title="Paste the copied step after the last step">Paste at end</button></div>
-    <p class="hint">Draw arrows, boxes, text and stamps anywhere on the page with the tools in the ribbon. Markup stays with the step it starts on when steps move.</p></div>
+    <p class="hint">Click a title or instruction to edit it. Hold Alt to draw or select markup over text. Markup moves with the step it starts on.</p></div>
   <div class="grp"><h3>Step numbers</h3><div class="sw">${COLORS.slice(0,8).map(c=>`<button style="background:${c}" data-c="${c}" aria-label="${c}" aria-pressed="${g.numColor===c}"></button>`).join('')}</div></div>
   <div class="grp"><h3>Save as</h3><div class="row"><button class="btn pri" id="gDocx">Word</button><button class="btn" id="gPdf">PDF</button><button class="btn" id="gPptx">PowerPoint</button><button class="btn" id="gPng">PNG</button><button class="btn" id="gJpg">JPG</button><button class="btn" id="gSaveit">Saveit file</button></div>
     <p class="hint">Word and PowerPoint keep text editable. PDF keeps text searchable. All three include markup on the screenshots. Use PNG or JPG for markup elsewhere on the page. Saveit files reopen for editing.</p></div>
@@ -2342,7 +2461,7 @@ function renderGuideProps(P,g){
   // 10.0.9: the panel is rebuilt after every step, so restore the chosen mode each time
   {const am=$('#gAddMode');let saved=null;try{saved=localStorage.getItem('saveit.guideAddMode')}catch(e){}am.value=g.addMode||saved||'region';if(!am.value)am.value='region';am.onchange=()=>{g.addMode=am.value;try{localStorage.setItem('saveit.guideAddMode',am.value)}catch(e){}}}
   $('#gAdd').onclick=async()=>{const mode=$('#gAddMode').value;if(!window.bench){$('#file').dataset.guide=g.id;$('#file').click();return}
-    try{const u=await window.bench.capture(mode,0);if(!u||u.redirect)return;const st=makeStep(g,await dataUrlCanvas(typeof u==='string'?u:u.url));persist(g);openItem(g);showGuideStep(g,st);toast('Step added')}catch(e){toast('Capture failed: '+(e.message||e))}};
+    try{const u=await window.bench.capture(mode,0);if(!u||u.redirect)return;const st=makeStep(g,await dataUrlCanvas(typeof u==='string'?u:u.url));rememberStep(g,st,-1);persist(g);if(S.cur===g){openItem(g);showGuideStep(g,st)}toast('Step added')}catch(e){toast('Capture failed: '+(e.message||e))}};
   $('#gSteps').onclick=()=>{if(!window.bench){toast('Click capture needs the desktop app.');return}startSteps(g)};
   $('#gDocx').onclick=()=>exportDocx(g);$('#gPdf').onclick=()=>exportPdf(g);$('#gJpg').onclick=()=>exportGuideJpg(g);$('#gSaveit').onclick=()=>saveSaveit(g);$('#gPptx').onclick=()=>pptx33().catch(actionError);$('#gPng').onclick=()=>{toast('Preparing the PNG\u2026',0);save('png')};
   $('#gPasteEnd').onclick=()=>pasteStep(g,null);
@@ -2685,7 +2804,7 @@ window.busyEnter103 = () => { busy103++ }; window.busyLeave103 = () => { busy103
 // Why Saveit should not close right now (an empty list means it is safe to ask). Saveit never closes during any of these.
 function updateBusy103() {
   const why = [];
-  if (rec) why.push('a recording is running');
+  if (rec) why.push(rec.finishing?'a recording is being saved':'a recording is running');
   if (typeof stepGuide !== 'undefined' && stepGuide) why.push('Step Capture is running');
   if (typeof ocrBusy35 !== 'undefined' && ocrBusy35) why.push('text is being read from a picture');
   if (busy103 > 0) why.push('an export or save is still running');
@@ -2709,6 +2828,13 @@ async function updateCheck103() {
   updShow103('<p class="upd-msg">Checking GitHub for the latest version\u2026</p>');
   let r; try { r = await window.bench.updateCheck() } catch (e) { r = { ok: false, message: 'The update check could not start.' } }
   if (!updDialog103()) return;
+  if(r?.ok&&r.state==='current'&&r.runtime&&r.recommended&&r.runtime!==r.recommended&&r.current===r.latest){
+    return updShow103('<p class="upd-big"><b>Saveit is up to date.</b></p><p class="hint">Version '+escH(r.current)+
+      ' is installed. This copy still uses Electron '+escH(r.runtime)+'.</p><p class="upd-msg">To install Electron '+escH(r.recommended)+
+      ', download Saveit Setup, close Saveit and run the installer. Your Library and settings are kept.</p>'+
+      '<div class="row"><button class="btn pri" id="updSetup">Download Saveit Setup</button></div>',
+      box=>{box.querySelector('#updSetup').onclick=()=>window.open('https://github.com/stuartraymor/Saveit/releases/latest/download/Saveit-Setup.exe')});
+  }
   if (!r || !r.ok) return updShow103('<p class="upd-msg upd-err">' + escH((r && r.message) || 'The update check failed.') + '</p><div class="row"><button class="btn pri" id="updRetry103">Try again</button><button class="btn" id="updRelease103">Open release page</button></div>', b => { b.querySelector('#updRetry103').onclick = updateCheck103; b.querySelector('#updRelease103').onclick = () => window.open('https://github.com/stuartraymor/Saveit/releases/latest') });
   if (r.state === 'current') return updShow103('<p class="upd-big"><b>Saveit is up to date.</b></p><p class="hint">' + (r.latest && r.latest !== r.current ? 'You have version ' + escH(r.current) + ', which is newer than the latest published release (' + escH(r.latest) + ').' : 'You have version ' + escH(r.current) + ', the latest published release.') + '</p>');
   if (r.state === 'unavailable') return updShow103('<p class="upd-big"><b>Version ' + escH(r.latest) + ' is available.</b></p><p class="upd-msg">' + escH(r.reason || '') + '</p><div class="row"><button class="btn pri" id="updPage103">Open the release page</button></div>', b => { b.querySelector('#updPage103').onclick = () => window.open('https://github.com/stuartraymor/Saveit/releases/latest') });

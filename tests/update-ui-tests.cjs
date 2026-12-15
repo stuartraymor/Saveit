@@ -33,6 +33,21 @@ const {chromium}=require('playwright'),assert=require('assert/strict');
  });
  await test('Up to date: one request, and the message says so',async()=>{
   await reset();await page.locator('#updLink103').click();await page.waitForSelector('#updBody103 .upd-big');assert.deepEqual(await calls(),{check:1});assert.match(await dlg(),/Saveit is up to date\./)});
+ await test('A current app on an older runtime offers the fixed Setup link only on request',async()=>{
+  const original=await ev(()=>{window.restoreUpdateCheck=window.bench.updateCheck;window.savedOpener=window.open;window.open=url=>window.setupLink=url;return !!window.bench.updateCheck});
+  assert.ok(original);
+  try{
+   for(const runtime of ['33.2.1','45.7.0']){
+    await reset();await ev(runtime=>{window.bench.updateCheck=async()=>({ok:true,state:'current',current:'10.5.9',latest:'10.5.9',runtime,recommended:'45.7.0'})},runtime);
+    await page.click('#updLink103');await page.waitForSelector('#updBody103 .upd-big');
+    assert.match(await dlg(),/Saveit is up to date/);
+    if(runtime==='33.2.1'){
+      assert.equal(await ev(()=>window.setupLink),undefined);await page.click('#updSetup');
+      assert.equal(await ev(()=>window.setupLink),'https://github.com/stuartraymor/Saveit/releases/latest/download/Saveit-Setup.exe');
+    }else assert.equal(await page.locator('#updSetup').count(),0);
+   }
+  }finally{await ev(()=>{window.bench.updateCheck=window.restoreUpdateCheck;window.open=window.savedOpener});await reset()}
+ });
  await test('Update available: shows the new version, clean release notes and an Install Update button; Not now closes without downloading',async()=>{
   await reset();await ev(a=>{window.bench.updateCheck=async()=>a},AVAILABLE);await page.locator('#updLink103').click();await page.waitForSelector('#updInstall103');
   const t=await dlg();assert.match(t,/Version 10\.1\.13 is available/);assert.match(t,/You have version 10\.1\.12/);assert.match(t,/Check for Updates link at the bottom right/);assert.doesNotMatch(t,/\*\*|\]\(http/);assert.ok(await page.locator('#updInstall103').isEnabled());

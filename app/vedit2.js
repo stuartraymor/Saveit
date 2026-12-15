@@ -290,10 +290,21 @@ function makeEngine(P){
     if(co.mirror!==false){g.translate(C.x+C.w,C.y);g.scale(-1,1);g.drawImage(el,sx,sy,sW,sH,0,0,C.w,C.h)}else g.drawImage(el,sx,sy,sW,sH,C.x,C.y,C.w,C.h);g.restore();
     if(!C.full&&L.border){g.save();path();g.lineWidth=Math.max(1,3*e.W/1280);g.strokeStyle='#ffffff';g.stroke();g.restore()}}
   function stopPlay(){S.playing=false;cancelAnimationFrame(S.raf);clearTimeout(S.tmo);pauseEls()}
-  function step(){if(!S.playing)return;const [k,now]=clockNow();if(k===S.lastK){const dt=now-S.last;if(dt>0&&dt<1)S.t+=dt}S.last=now;S.lastK=k;const T=total(e);
+  let playRun=0;
+  function step(){if(!S.playing)return;const run=playRun;const [k,now]=clockNow();if(k===S.lastK){const dt=now-S.last;if(dt>0&&dt<1)S.t+=dt}S.last=now;S.lastK=k;const T=total(e);
     if(S.t>=T){S.t=T;stopPlay();render();S.onEnd&&S.onEnd();return}
-    syncPlay(S.t);tickAudio(S.t);render();S.onTick&&S.onTick(S.t);if(!S.playing)return;if(S.mode==='export')S.tmo=setTimeout(step,33);else S.raf=requestAnimationFrame(step)}
-  async function play(){unlock();if(S.playing)return;const T=total(e);if(S.t>=T-.02)S.t=0;S.playing=true;S.tok++;await prepare(S.t);if(!S.playing)return;tickAudio(S.t);await startEls(S.t);if(!S.playing)return;[S.lastK,S.last]=clockNow();step()}
+    syncPlay(S.t);tickAudio(S.t);render();S.onTick&&S.onTick(S.t);if(!S.playing||run!==playRun)return;if(S.mode==='export')S.tmo=setTimeout(step,33);else S.raf=requestAnimationFrame(step)}
+  async function play(){
+    unlock();if(S.playing)return;
+    const run=++playRun,T=total(e);
+    if(S.t>=T-.02)S.t=0;
+    S.playing=true;S.tok++;
+    await prepare(S.t);
+    if(!S.playing||run!==playRun)return;
+    tickAudio(S.t);await startEls(S.t);
+    if(!S.playing||run!==playRun)return;
+    [S.lastK,S.last]=clockNow();step()
+  }
   function pause(){const was=S.playing;stopPlay();if(was)render()}
   async function exportRealtime(cw,ch,onProg,ctl){stopPlay();const ac=unlock(),T=total(e);if(T<=0)throw new Error('There is nothing on the timeline yet.');
     const cv=document.createElement('canvas');cv.width=cw;cv.height=ch;const g=cv.getContext('2d'),stream=cv.captureStream(30),dest=ac.createMediaStreamDestination();
@@ -389,12 +400,21 @@ function css(){if(document.getElementById('vedCss2'))return;const s=document.cre
 body:has(.vwrap) #undoBtn,body:has(.vwrap) #redoBtn{display:none!important}
 .vwrap{display:flex;flex-direction:row;min-height:0;min-width:0;height:100%;width:100%}
 .vmain{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow-y:auto}
-.vwrap.vmin .vtlwrap,.vwrap.vmin .vz,.vwrap.vmin .veditbar,.vwrap.vmin .vselection{display:none!important}.vwrap.vmin .vbox canvas.vprev{max-height:calc(100vh - 330px)}
+.vwrap:is(.vmin,.vlarge) :is(.vtlwrap,.vz,.veditbar,.vselection),.vwrap.vlarge :is(.vside,.vov,[data-a=tog]){display:none!important}
+.vtransport .vz{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;margin-left:auto}
+.vtransport .vz .btn{min-width:26px}
+.vtransport .vtime{min-width:0;white-space:nowrap}
+.vtransport [data-a=play]{min-width:54px}
+.vtransport [data-a=playsel]{min-width:96px}
+@media(max-width:1250px){.vpanel .vtransport .btn{padding-inline:6px}.vtransport .vz{margin-left:0}}
 .vside{width:350px;flex:none;background:var(--panel);border-left:1px solid var(--line);padding:10px 12px;display:flex;flex-direction:column;gap:9px;overflow-y:auto;min-height:0}
 .vside>*{flex-shrink:0}.vinfo{border-top:1px solid var(--line);padding-top:8px;margin-top:auto}.vinfo-h{font-size:11px;color:var(--muted);margin-bottom:5px}
 .vside .vrow input[type=number]{width:58px}
 @media(max-width:900px){.vwrap{flex-direction:column;overflow-y:auto}.vmain{flex:none}.vwrap .vstage{flex:none;height:140px;min-height:140px}.vside{width:auto;border-left:0;border-top:1px solid var(--line);max-height:none;overflow:visible}}
 .vstage{flex:1;min-height:136px;display:grid;place-items:center;padding:8px;overflow:hidden}
+.vwrap.vlarge .vmain,.vwrap.vlarge .vstage{flex:1}
+.vwrap.vlarge .vtransport{justify-content:center}
+.vwrap.vlarge .vbox canvas.vprev{min-height:0}
 .vbox{position:relative;display:inline-block;line-height:0;max-width:100%;max-height:100%}
 .vbox canvas.vprev{display:block;background:#000;max-width:100%;max-height:calc(100vh - 400px);min-height:120px;width:auto;height:auto}
 .vbox canvas.vov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;touch-action:none}
@@ -431,7 +451,9 @@ function mount(host,it,api){css();HK=api;
   it._edBlobs=it._edBlobs||{};
   host.innerHTML=`<div class="vmain"><div class="vstage"><div class="vbox"><canvas class="vprev" role="img" aria-label="Video preview"></canvas><canvas class="vov" aria-hidden="true"></canvas></div></div>
   <div class="vpanel">
-   <div class="vrow"><button class="btn" data-a="tog" title="Hide or show the timeline">▾ Hide timeline</button><button class="btn pri" data-a="play" title="Play from the playhead (Space)">Play</button><button class="btn" data-a="playsel" title="Play only the selected item or the In–Out range (Shift+Space)">Play selection</button><button class="btn" data-a="mrestart" title="Play the whole video from the beginning">Play from start</button><label><input type="checkbox" data-r="loop"> Loop</label><span class="vtime" data-r="time">Loading…</span><span class="sp"></span><span class="vz" style="display:contents"><button class="btn" data-a="zout" title="Zoom timeline out">−</button><span class="vh">Timeline zoom</span><button class="btn" data-a="zin" title="Zoom timeline in">+</button><button class="btn" data-a="fit" title="Show the whole timeline">Fit</button></span><button class="btn vz" data-a="snapping" aria-pressed="true" title="Snap clips and markers to nearby edges. Hold Alt while dragging to bypass snapping.">Snap</button></div>
+   <div class="vrow vtransport"><button class="btn" data-a="tog" title="Hide or show the timeline">▾ Hide timeline</button><button class="btn pri" data-a="play" title="Play from the playhead (Space)">Play</button><button class="btn" data-a="playsel" title="Play only the selected item or the In–Out range (Shift+Space)">Play selection</button><button class="btn" data-a="mrestart" title="Play the whole video from the beginning">Play from start</button><label><input type="checkbox" data-r="loop"> Loop</label><span class="vtime" data-r="time">Loading…</span>
+    <button class="btn" data-a="preview" title="Enlarge video preview. Escape returns to the editor." aria-pressed="false">Large preview</button>
+    <span class="vz" role="group" aria-label="Timeline zoom and snapping"><button class="btn" data-a="zout" aria-label="Zoom timeline out" title="Zoom timeline out">−</button><span class="vh">Zoom</span><button class="btn" data-a="zin" aria-label="Zoom timeline in" title="Zoom timeline in">+</button><button class="btn" data-a="fit" title="Show the whole timeline">Fit</button><button class="btn" data-a="snapping" aria-pressed="true" title="Snap clips and markers to nearby edges. Hold Alt while dragging to bypass snapping.">Snap</button></span></div>
    <div class="veditbar" role="group" aria-label="Timeline editing controls">
     <div class="vrow vclip-actions" role="group" aria-label="Clip editing">
      <button class="btn" data-a="split" title="Split clips at the playhead (S)">Split</button><button class="btn" data-a="del" title="Delete the selected clip and close its gap (Delete)">Delete &amp; close gap</button><button class="btn" data-a="delgap" title="Delete the selected video clip without moving later clips (Shift+Delete)">Delete (keep gap)</button><button class="btn" data-a="addvid" title="Add videos from your library or files to the end of the timeline">Add videos…</button><button class="btn" data-a="dupclip" title="Put a copy of the selected clip immediately after it">Duplicate clip</button>
@@ -534,9 +556,24 @@ function mount(host,it,api){css();HK=api;
   const changed=()=>{vDirty=true;try{api.changed&&api.changed()}catch(_){}};
   const redraw=()=>{if(eng)eng.seek(eng.t)};
   // 8.04: keep the whole preview inside its area (the CSS cap alone let the timeline cover the bottom on smaller windows).
-  const stageEl=q('.vstage'),fitPrev=()=>{const h=stageEl.clientHeight-16;if(h>0)prev.style.maxHeight=Math.max(120,h)+'px'};
+  const stageEl=q('.vstage'),largePreview=()=>host.classList.contains('vlarge');
+  function fitPrev(){
+    const h=stageEl.clientHeight-16;
+    if(h<=0)return;
+    prev.style.maxHeight=Math.max(120,h)+'px';
+    prev.style.width=largePreview()&&e?Math.min(stageEl.clientWidth-16,h*e.W/e.H)+'px':'';
+  }
+  function setPreview(large){
+    if(large===largePreview())return;
+    host.classList.toggle('vlarge',large);
+    const button=q('[data-a=preview]');
+    button.setAttribute('aria-pressed',String(large));
+    button.textContent=large?'Back to editor':'Large preview';
+    button.title=large?'Return to the video editor (Escape)':'Enlarge video preview. Escape returns to the editor.';
+    fitPrev();dirty();
+  }
   const fitObs=new ResizeObserver(()=>{fitPrev();vDirty=true});fitObs.observe(stageEl);
-  function sizePrev(){const cw=Math.min(960,e.W),ch=Math.round(cw*e.H/e.W);prev.width=cw;prev.height=ch;ov.width=e.W;ov.height=e.H;prev.style.aspectRatio=cw+'/'+ch;eng.setTargets([{g:pg,cw,ch}]);redraw()}
+  function sizePrev(){const cw=Math.min(960,e.W),ch=Math.round(cw*e.H/e.W);prev.width=cw;prev.height=ch;ov.width=e.W;ov.height=e.H;prev.style.aspectRatio=cw+'/'+ch;fitPrev();eng.setTargets([{g:pg,cw,ch}]);redraw()}
   function select(type,ref){if(crop&&ref!==crop.c)cropStop(true);sel=type?{type,ref}:null;
     if(type==='ov'){showPane('tools')}
     else if(type){const target={aud:'audio',cap:'caps',zoom:'zoom',vfx:'vfx'}[type]||'clip';const keepClip=type==='clip'&&pane==='video'&&['clip','trans','audio'].includes(tab);showPane('video');if(!keepClip)setTab(target)}
@@ -558,8 +595,8 @@ function mount(host,it,api){css();HK=api;
   const PALETTE=['#2db3a0','#5aa2ff','#b07cf5','#f08a3c','#4cc16b','#e65f8a'];
   const ovName=o=>({arrow:'Arrow',rect:'Box',ellipse:'Circle',line:'Line',highlight:'Highlight',text:'Text',step:'Step '+(o.n||''),stamp:'Stamp',blur:'Blur'})[o.t]||'Item';
   const timeEpsilon=1e-8,shortRange=()=>outT-inT<.1-timeEpsilon;
-  let lastD=0;
-  function drawTl(){{const d=D();if(Math.abs(outT-lastD)<timeEpsilon||outT>d)outT=d;if(shortRange())inT=0;lastD=d}syncRange();const dpr=devicePixelRatio||1,lay=layout();tl.style.width=Math.max(1,zoom)*100+'%';tl.style.height=lay.H+'px';const W=tl.clientWidth,H=lay.H;if(!W)return;
+  let lastD=0,followOnDraw=false;
+  function drawTl(){{const d=D();if(Math.abs(outT-lastD)<timeEpsilon||outT>d)outT=d;if(shortRange())inT=0;lastD=d}syncRange();const dpr=devicePixelRatio||1,lay=layout();tl.style.width=Math.max(1,zoom)*100+'%';tl.style.height=lay.H+'px';const W=tl.clientWidth,H=lay.H;if(!W){if(eng.playing)followOnDraw=true;return}
     if(tl.width!==Math.round(W*dpr)||tl.height!==Math.round(H*dpr)){tl.width=Math.round(W*dpr);tl.height=Math.round(H*dpr)}
     const g=tl.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
     const circ=(x,y,r,fill,stroke)=>{g.beginPath();g.arc(x,y,r,0,7);g.fillStyle=fill;g.fill();g.lineWidth=2;g.strokeStyle=stroke;g.stroke()};
@@ -583,7 +620,9 @@ function mount(host,it,api){css();HK=api;
     const px=xOf(eng.t);g.fillStyle='#fff';g.fillRect(px-1,0,2,H);g.beginPath();g.moveTo(px-6,0);g.lineTo(px+6,0);g.lineTo(px,8);g.fill();
     g.font='10px sans-serif';for(const gr of lay.G){const tw=g.measureText(gr.name).width;g.fillStyle='rgba(22,24,26,.85)';g.fillRect(2,gr.y-10,tw+8,13);g.fillStyle='rgba(255,255,255,.8)';g.fillText(gr.name,6,gr.y)}
     if(snapGuide!=null&&tdrag){const sx=xOf(snapGuide);g.strokeStyle='#f5c400';g.lineWidth=2;g.setLineDash([4,3]);g.beginPath();g.moveTo(sx,18);g.lineTo(sx,H);g.stroke();g.setLineDash([]);const label='Snap · '+fmt(snapGuide),sw=g.measureText(label).width+10,lx=clamp(sx+5,0,Math.max(0,W-sw));g.fillStyle='#f5c400';g.fillRect(lx,18,sw,16);g.fillStyle='#111';g.fillText(label,lx+5,30)}
-    if(zoom>1&&eng.playing){const w=tl.parentElement;if(px<w.scrollLeft+20||px>w.scrollLeft+w.clientWidth-20)w.scrollLeft=Math.max(0,px-w.clientWidth*.3)}}
+    if(zoom>1&&(eng.playing||followOnDraw)){const w=tl.parentElement;if(px<w.scrollLeft+20||px>w.scrollLeft+w.clientWidth-20)w.scrollLeft=Math.max(0,px-w.clientWidth*.3)}
+    followOnDraw=false;
+  }
 
   // ----- timeline interaction -----
   const HR=9,tget=x=>x.type==='clip'||x.type==='aud'?[x.ref.start,clipEnd(x.ref)]:[x.ref.t0,x.ref.t1];
@@ -625,7 +664,12 @@ function mount(host,it,api){css();HK=api;
     const c=tl.getBoundingClientRect();moveTimelineDrag(p.x-c.left,p.y-c.top,p.alt);dirty()}
   const finishTimelineDrag=()=>{const d=tdrag;tdrag=null;snapGuide=null;dirty();if(d&&d.moved){changed();eng.seek(eng.t);refreshProps();if(d.it&&d.it.type==='cap')caplist();if(d.it&&d.it.type==='ov')ovui();if(d.it&&d.it.type==='vfx')vfxui()}};
   tl.addEventListener('pointerup',finishTimelineDrag);tl.addEventListener('pointercancel',finishTimelineDrag);tl.addEventListener('lostpointercapture',finishTimelineDrag);
-  tl.parentElement.addEventListener('wheel',ev=>{if(!ev.ctrlKey||!ready)return;ev.preventDefault();zoom=ev.deltaY<0?Math.min(16,zoom*1.25):Math.max(1,zoom/1.25);if(zoom<1.05)zoom=1;keepHead()},{passive:false});
+  tl.parentElement.addEventListener('wheel',ev=>{
+    if(!ev.ctrlKey||!ready||!ev.deltaY)return;
+    ev.preventDefault();
+    const x=ev.clientX-tl.getBoundingClientRect().left;
+    zoomTimeline(zoom*(ev.deltaY<0?1.25:.8),tOf(x),x-tl.parentElement.scrollLeft);
+  },{passive:false});
 
   let contextMenu=null;
   function closeContext(){contextMenu?.remove();contextMenu=null}
@@ -664,11 +708,12 @@ function mount(host,it,api){css();HK=api;
     for(const key of ['caps','ovs','zooms','vfx']){const out=[];for(const c of e[key]){if(c.t1<=a)out.push(c);else if(c.t0>=b){c.t0-=gap;c.t1-=gap;out.push(c)}
       else if(c.t0<a&&c.t1>b){c.t1-=gap;out.push(c)}else if(c.t0<a){c.t1=a;if(c.t1-c.t0>.1)out.push(c)}else if(c.t1>b){c.t0=a;c.t1-=gap;out.push(c)}}e[key]=out}}
   const act={
+    preview(){setPreview(!largePreview())},
     cropstart(){cropStart()},cropstop(){cropStop(true)},cropcancel(){cropStop(false)},cropreset(){cropReset()},
     tog(){host.classList.toggle('vmin');q('[data-a="tog"]').textContent=host.classList.contains('vmin')?'▴ Show timeline':'▾ Hide timeline';requestAnimationFrame(()=>{sizePrev&&sizePrev();drawTl()})},mplay(){if(eng.playing)eng.pause();else{playRange=null;eng.unlock();eng.play()}},mrestart(){playAll()},
     fit(){zoom=1;tl.parentElement.scrollLeft=0;dirty()},snapping(){snapEnabled=!snapEnabled;q('[data-a=snapping]').setAttribute('aria-pressed',snapEnabled)},
     exportfile(){api.exportFile?.()},
-    play(){togglePlay()},playsel(){playSel()},zin(){zoom=Math.min(16,zoom*1.6);keepHead()},zout(){zoom=Math.max(1,zoom/1.6);if(zoom<1.05)zoom=1;keepHead()},
+    play(){togglePlay()},playsel(){playSel()},zin(){zoomTimeline(zoom*1.6)},zout(){zoomTimeline(zoom/1.6)},
     setin(){select(null);inT=clamp(eng.t,0,outT-.1);syncRange()},setout(){select(null);outT=clamp(eng.t,inT+.1,D());syncRange()},
     split(){const t=eng.t,targets=selClip()?[sel]:[...e.clips.map(c=>({type:'clip',ref:c})),...e.aud.map(c=>({type:'aud',ref:c}))];let n=0;snap();
       let skipped=0;for(const tg of targets){const c=tg.ref;if(tg.type==='clip'&&e.clips.some(o=>o!==c&&o.start<t&&clipEnd(o)>t)){skipped++;continue}if(t>c.start+MIN&&t<clipEnd(c)-MIN){const sp=c.speed||1,c2=clone(c);c2.id=newId(e,tg.type==='clip'?'c':'a');c2.a=c.a+(t-c.start)*sp;c2.start=t;c2.afi=0;c2.trans={type:'none'};c.b=c2.a;c.afo=0;(tg.type==='clip'?e.clips:e.aud).push(c2);n++}}
@@ -720,7 +765,18 @@ function mount(host,it,api){css();HK=api;
   function setOverlap(c,len){const p=prevOf(c);if(!p){toast('This is the first clip, so there is nothing to change from.');return false}
     len=clamp(len,.1,Math.max(.1,Math.min(clipLen(p),clipLen(c))));const s0=c.start,delta=(clipEnd(p)-len)-s0;for(const x of [...e.clips,...e.aud])if(x===c||x.start>=s0-1e-6)x.start=Math.max(0,x.start+delta);
     for(const x of [...e.caps,...e.ovs,...e.zooms,...e.vfx])if(x.t0>=s0-1e-6){x.t0=Math.max(0,x.t0+delta);x.t1=Math.max(x.t0+.1,x.t1+delta)}return true}
-  const keepHead=()=>requestAnimationFrame(()=>{const w=tl.parentElement;w.scrollLeft=Math.max(0,xOf(eng.t)-w.clientWidth/2)});
+  // The buttons centre on the playhead. Ctrl+wheel keeps the frame under the cursor.
+  function zoomTimeline(next,at=eng.t,offset=tl.parentElement.clientWidth/2){
+    zoom=next<1.05?1:Math.min(16,next);
+    tl.style.width=zoom*100+'%';
+    tl.parentElement.scrollLeft=xOf(at)-offset;
+    dirty();
+  }
+  function seekByKey(t){
+    eng.pause();playRange=null;eng.seek(t);
+    // Defer scrolling until the timeline has a width, including after large preview.
+    followOnDraw=true;
+  }
   host.addEventListener('click',ev=>{const b=ev.target.closest('[data-a]');if(!b||!ready)return;const a=b.dataset.a;if(exp&&!/^(stop|tog|zin|zout)$/.test(a)){toast('The video is being saved. Wait for it to finish, or click Cancel in Export.');return}if(crop&&!/^(crop|tog|zin|zout)/.test(a))cropStop(true);const f=act[a];if(f)f()});
 
   // ----- playback -----
@@ -730,7 +786,15 @@ function mount(host,it,api){css();HK=api;
   async function playSel(){if(eng.playing){eng.pause();playRange=null;return}const r=curRange();if(!r){toast('Select a clip or set In and Out first.');return}playRange={a:r[0],b:r[1]};eng.t=r[0];eng.unlock();await eng.play()}
   async function playAll(){eng.pause();playRange=null;eng.t=0;await eng.play()}
   let lkSeekT=0;const lkFollow=()=>{if(tab==='look'&&!eng.playing){clearTimeout(lkSeekT);lkSeekT=setTimeout(()=>lookui(),350)}};
-  function onTick(t){if(playRange&&t>=playRange.b-.02){if(R('loop').checked){const a=playRange.a;eng.pause();eng.seek(a).then(()=>eng.play())}else{eng.pause();eng.t=playRange.b;eng.render();playRange=null}}}
+  function onTick(t){
+    if(!playRange||t<playRange.b-.02)return;
+    eng.pause();
+    if(R('loop').checked){
+      // play() already seeks during preparation. Start the next pass immediately
+      // so Pause is available throughout the rewind and can cancel it.
+      eng.t=playRange.a;eng.play();
+    }else{eng.t=playRange.b;eng.render();playRange=null}
+  }
 
   // ----- panels -----
   qa('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;qa('[data-tab]').forEach(x=>x.setAttribute('aria-pressed',x===b));qa('[data-sec]').forEach(s=>s.hidden=s.dataset.sec!==tab);{const hn=R('hint');if(hn)hn.hidden=!['clip','trans','zoom'].includes(tab)}if(tab==='audio')showFx();refreshProps();ovui();if(tab==='look')lookui()});
@@ -947,7 +1011,10 @@ function mount(host,it,api){css();HK=api;
     if(!Number.isFinite(value)){R(key).value=(key==='in'?inT:outT).toFixed(2);return}
     // Match dragging a marker or using I/O. A selected clip takes priority
     // over the markers during preview until its selection is cleared.
-    select(null);playRange=null;
+    // Clearing a clip selection commits its pending crop. Leave the crop
+    // controls active until the user applies or cancels the edit.
+    if(!crop)select(null);
+    playRange=null;
     // A replacement interval may be entered in either order. Let its first
     // marker cross the previous range instead of truncating what was typed.
     if(key==='in'){
@@ -980,16 +1047,25 @@ function mount(host,it,api){css();HK=api;
   // which buttons were reached with the keyboard (Chrome's :focus-visible turns on for any focused button once a key is pressed, so it can't tell)
   let lastInput='key';const kbdFocused=new WeakSet(),onPtr=()=>{lastInput='mouse'},onKey=()=>{lastInput='key'},onFocus=ev=>{if(ev.target&&ev.target.matches&&ev.target.matches('button,summary,[role=button],a')){if(lastInput==='key')kbdFocused.add(ev.target);else kbdFocused.delete(ev.target)}};
   document.addEventListener('pointerdown',onPtr,true);document.addEventListener('keydown',onKey,true);host.addEventListener('focusin',onFocus);
-  const key=ev=>{if(dead||!ready||!host.isConnected||!host.offsetParent||document.querySelector('.modal'))return;if(exp)return;if(ev.target.matches&&ev.target.matches('input,select,textarea,[contenteditable],[contenteditable] *'))return;const k=ev.key.toLowerCase();
+  const key=ev=>{if(dead||!ready||!host.isConnected||!host.offsetParent||document.querySelector('.modal'))return;if(largePreview()&&ev.key==='Escape'){
+      ev.preventDefault();ev.stopPropagation();setPreview(false);
+      q('[data-a=preview]').focus({preventScroll:true});return
+    }
+    if(exp)return;if(ev.target.matches&&ev.target.matches('input,select,textarea,[contenteditable],[contenteditable] *'))return;const k=ev.key.toLowerCase();
+    if(largePreview()&&!ev.ctrlKey&&!ev.metaKey&&!ev.altKey&&['s','delete','backspace'].includes(k)){
+      ev.preventDefault();ev.stopPropagation();
+      if(!ev.repeat)toast('Press Escape to return to the editor before splitting or deleting.');
+      return
+    }
     // 10.1.8: Space or Enter on a button reached with the keyboard presses that button (after a mouse click, Space still plays)
     if((k===' '||k==='enter')&&kbdFocused.has(ev.target))return;if(crop&&(k==='enter'||k==='escape')){cropStop(k==='enter');ev.preventDefault();ev.stopPropagation();return}
     if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&k==='v'){ev.preventDefault();ev.stopPropagation();api.pasteMedia?.(ev.shiftKey?'insert':'stack');return}
     if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&(k==='z'||k==='y')){ev.preventDefault();if(k==='y'||ev.shiftKey)act.redo();else act.undo()}
     else if(ev.ctrlKey||ev.metaKey||ev.altKey)return;
-    else if(k==='home'){ev.preventDefault();eng.pause();eng.seek(0)}else if(k==='end'){ev.preventDefault();eng.pause();eng.seek(D())}
+    else if(k==='home'){ev.preventDefault();seekByKey(0)}else if(k==='end'){ev.preventDefault();seekByKey(D())}
     else if(k==='delete'||k==='backspace'){if(sel){ev.preventDefault();doDelete(ev.shiftKey)}else return}
     else if(k==='escape'){select(null);playRange=null}else if(k===' '){ev.preventDefault();if(ev.shiftKey)playSel();else togglePlay()}else if(k==='i')act.setin();else if(k==='o')act.setout();else if(k==='s'&&!ev.ctrlKey&&!ev.metaKey)act.split();
-    else if(k==='arrowleft'){ev.preventDefault();eng.pause();eng.seek(eng.t-(ev.shiftKey?1:1/(e.fps||30)))}else if(k==='arrowright'){ev.preventDefault();eng.pause();eng.seek(eng.t+(ev.shiftKey?1:1/(e.fps||30)))}else return;ev.stopPropagation()};
+    else if(k==='arrowleft'){ev.preventDefault();seekByKey(eng.t-(ev.shiftKey?1:1/(e.fps||30)))}else if(k==='arrowright'){ev.preventDefault();seekByKey(eng.t+(ev.shiftKey?1:1/(e.fps||30)))}else return;ev.stopPropagation()};
   document.addEventListener('keydown',key,true);
   function refreshAll(){refreshProps();caplist();ovui();offlineUi();R('canvas').value=['1920x1080','1280x720','854x480','1080x1080','1080x1920'].includes(e.W+'x'+e.H)?e.W+'x'+e.H:'auto';R('fi').checked=!!e.fadeIn;R('fo').checked=!!e.fadeOut;R('muteall').checked=!!e.muteVideo;R('ofps').value=e.fps?String(e.fps):'';showFx()}
   // 9.8: true when the timeline is anything other than the untouched recording, so Save renders the edit.
@@ -1032,7 +1108,7 @@ function mount(host,it,api){css();HK=api;
   }
   raf=requestAnimationFrame(tick);
   // 8.0: the side panel shows one view at a time (video, effects or drawing tools); the editor's toolbar buttons pick it.
-  const showPane=k=>{if(crop&&k!=='video')cropStop(true);pane=k;host.classList.toggle('vannotating',k==='tools');qa('[data-pane]').forEach(p=>p.hidden=p.dataset.pane!==k);if(k==='effects'&&e)refreshProps()};
+  const showPane=k=>{setPreview(false);if(crop&&k!=='video')cropStop(true);pane=k;host.classList.toggle('vannotating',k==='tools');qa('[data-pane]').forEach(p=>p.hidden=p.dataset.pane!==k);if(k==='effects'&&e)refreshProps()};
   return{whenReady,insertClip,get time(){return eng?.t||0},pause:()=>eng?.pause(),seek:t=>eng?.seek(t),undo:()=>act.undo(),redo:()=>act.redo(),info:q('.vinfo'),video:prev,pane:k=>{if(k)showPane(k);return pane},tool:t=>{if(t!==undefined)setDrawingTool(t);return otool},destroy(){dead=true;fitObs.disconnect();cancelAnimationFrame(raf);document.removeEventListener('keydown',key,true);document.removeEventListener('pointerdown',onPtr,true);document.removeEventListener('keydown',onKey,true);document.removeEventListener('keydown',dirty,true);if(exp)exp.cancel=true;try{rec&&rec.mr.stop()}catch(_){}if(eng)eng.destroy();pasteUrls.forEach(url=>URL.revokeObjectURL(url))},saveGif:()=>run('gif'),needsRender:()=>!!(e&&eng&&(eng.hasCam()||(e.look&&(lookOf(e).layout!=='full'||lookOf(e).bg!=='black'))||isEdited())),isEdited:()=>!!(e&&eng&&isEdited()),duration:()=>D(),
     get exporting(){return !!exp}, // 10.2.0: lets the update check see that a video export is running
     renderBlob:async(fmt='mp4')=>{await whenReady();if(exp)throw new Error('An export is already running.');exp={cancel:false};eng.pause();const bar=R('prog'),fill=bar.firstElementChild,stopB=q('[data-a="stop"]');bar.hidden=false;stopB.hidden=false;fill.style.width='0';

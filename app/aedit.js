@@ -57,22 +57,64 @@ async function record(o){const parts=[];
       const lab=(stream.getAudioTracks()[0]||{}).label||('Microphone '+(i+1));parts.push({name:o.mics.length>1?'Mic '+(i+1):'Microphone',device:lab.replace(/^Default\s*-\s*/,''),stream});if(fellBack&&o.warn)o.warn('Microphone '+(i+1)+' was not found, so the Windows default microphone is used.')}
     if(o.sys){try{const ds=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true});ds.getVideoTracks().forEach(t=>t.stop());const at=ds.getAudioTracks();if(at.length)parts.push({name:'Computer sound',stream:new MediaStream(at)});else if(o.warn)o.warn('Computer sound is not available here, so only the microphone is recorded.')}catch(_){if(o.warn)o.warn('Computer sound could not be started, so only the microphone is recorded.')}}
   }catch(e){parts.forEach(p=>p.stream.getTracks().forEach(t=>t.stop()));throw e}
-  const ctx=new AudioContext(),mime=['audio/webm;codecs=opus','audio/webm'].find(m=>MediaRecorder.isTypeSupported(m))||'';
-  for(const p of parts){p.chunks=[];p.rec=new MediaRecorder(p.stream,mime?{mimeType:mime,audioBitsPerSecond:192000}:{});p.rec.ondataavailable=e=>{if(e.data.size)p.chunks.push(e.data)};p.done=new Promise(r=>p.rec.onstop=r);
-    p.an=ctx.createAnalyser();p.an.fftSize=1024;p.buf=new Float32Array(p.an.fftSize);p.src=ctx.createMediaStreamSource(p.stream);p.src.connect(p.an);p.lv=0}
-  let tick=0,paused=false,t0=0,pausedAt=0,pausedFor=0,stopped=false;
+  if(!parts.length)throw Error('Choose an available audio input.');
+  let ctx,tick=0,paused=false,t0=0,pausedAt=0,pausedFor=0,stopped=false;
+  function release(){
+    clearInterval(tick);
+    for(const p of parts){
+      p.monitor?.stop();
+      try{if(p.rec&&p.rec.state!=='inactive')p.rec.stop()}catch(_){}
+      p.bus?.close();p.src?.disconnect();p.stream.getTracks().forEach(t=>t.stop());
+    }
+    ctx?.close().catch(()=>{});
+  }
+  try{
+    ctx=CaptureSound.clock();
+    await ctx.resume();
+    const mime=['audio/webm;codecs=opus','audio/webm'].find(m=>MediaRecorder.isTypeSupported(m))||'';
+    for(const p of parts){
+      // Independent tracks share a render clock, including when one input stops.
+      p.bus=CaptureSound.bus(ctx,p.stream.getAudioTracks());
+      p.chunks=[];p.rec=new MediaRecorder(p.bus.stream,mime?{mimeType:mime,audioBitsPerSecond:192000}:{});
+      p.rec.ondataavailable=e=>{if(e.data.size)p.chunks.push(e.data)};
+      p.done=new Promise(r=>p.rec.onstop=r);
+      p.an=ctx.createAnalyser();p.an.fftSize=1024;p.buf=new Float32Array(p.an.fftSize);
+      p.src=ctx.createMediaStreamSource(p.stream);p.src.connect(p.an);p.lv=0;
+    }
+    await Promise.all(parts.map(p=>p.bus.ready()));
+  }catch(e){release();throw e}
   const ctl={parts:parts.map(p=>p.name),
-    start(){parts.forEach(p=>{p.rec.start(1000);
-      // 10.3.10: a microphone that is unplugged (or a sound source that closes) ends its track; say so at once instead of
-      // silently recording nothing for the rest of the take. What was recorded up to then is kept.
-      p.stream.getAudioTracks().forEach(t=>t.addEventListener('ended',()=>{if(!stopped&&!p.lost){p.lost=true;o.warn&&o.warn(p.name+(p.device?' ('+p.device+')':'')+' stopped sending sound. It may have been unplugged. Everything recorded before that is kept.')}}))});t0=performance.now();tick=setInterval(()=>{const lv=parts.map(p=>{p.an.getFloatTimeDomainData(p.buf);let pk=0;for(const v of p.buf)pk=Math.max(pk,Math.abs(v));p.lv=Math.max(pk,p.lv*.8);return paused?0:+p.lv.toFixed(3)});o.onLevel&&o.onLevel(lv)},100)},
+    start(){
+      if(stopped||t0)return;
+      t0=performance.now();
+      try{for(const p of parts){
+        const tracks=p.stream.getAudioTracks();
+        p.monitor=CaptureSound.watch(tracks,()=>paused?null:ctl.elapsed());
+        p.rec.start(1000);
+        for(const track of tracks){
+          const lost=()=>{if(!stopped&&!p.lost){p.lost=true;o.warn?.(p.name+(p.device?' ('+p.device+')':'')+' stopped sending sound. It may have been unplugged. Everything recorded before that is kept.')}};
+          track.addEventListener('ended',lost,{once:true});if(track.readyState==='ended')lost();
+        }
+      }}catch(e){stopped=true;release();throw e}
+      tick=setInterval(()=>{const lv=parts.map(p=>{p.an.getFloatTimeDomainData(p.buf);let pk=0;for(const v of p.buf)pk=Math.max(pk,Math.abs(v));p.lv=Math.max(pk,p.lv*.8);return paused?0:+p.lv.toFixed(3)});o.onLevel?.(lv)},100)
+    },
     get paused(){return paused},elapsed(){return((paused?pausedAt:performance.now())-t0-pausedFor)/1000},
-    pause(){if(paused||stopped)return;paused=true;pausedAt=performance.now();parts.forEach(p=>{try{p.rec.pause()}catch(_){}})},
-    resume(){if(!paused||stopped)return;paused=false;pausedFor+=performance.now()-pausedAt;parts.forEach(p=>{try{p.rec.resume()}catch(_){}})},
-    cancel(){stopped=true;clearInterval(tick);parts.forEach(p=>{try{p.rec.state!=='inactive'&&p.rec.stop()}catch(_){}p.stream.getTracks().forEach(t=>t.stop())});ctx.close().catch(()=>{})},
-    async stop(){if(stopped)return null;stopped=true;clearInterval(tick);parts.forEach(p=>{try{if(p.rec.state==='paused')p.rec.resume();if(p.rec.state!=='inactive'){p.rec.requestData();p.rec.stop()}}catch(_){}});
-      await Promise.all(parts.map(p=>p.done));parts.forEach(p=>p.stream.getTracks().forEach(t=>t.stop()));ctx.close().catch(()=>{});
-      return parts.map(p=>({name:p.name,blob:new Blob(p.chunks,{type:(mime||'audio/webm').split(';')[0]}),vol:1,mute:false,solo:false})).filter(t=>t.blob.size>0)}};
+    pause(){if(paused||stopped||!t0)return;paused=true;pausedAt=performance.now();for(const p of parts){p.monitor.reset();if(p.rec.state==='recording')p.rec.pause()}},
+    resume(){if(!paused||stopped)return;paused=false;pausedFor+=performance.now()-pausedAt;for(const p of parts){p.monitor.reset();if(p.rec.state==='paused')p.rec.resume()}},
+    cancel(){if(!stopped){stopped=true;release()}},
+    async stop(){
+      if(stopped)return null;
+      stopped=true;
+      try{
+        if(!t0)return null;
+        clearInterval(tick);
+        for(const p of parts){p.monitor.stop();if(p.rec.state!=='inactive')p.rec.stop()}
+        await Promise.all(parts.map(p=>p.done));
+        const notes=parts.filter(p=>p.monitor.note()).map(p=>p.name+' — '+p.monitor.note());
+        if(notes.length)o.warn?.(notes.join(' '));
+        return parts.map(p=>({name:p.name,blob:new Blob(p.chunks,{type:p.rec.mimeType.split(';')[0]||'audio/webm'}),vol:1,mute:false,solo:false})).filter(t=>t.blob.size>0);
+      }finally{release()}
+    }};
   return ctl}
 
 // ---------- the Audio screen ----------

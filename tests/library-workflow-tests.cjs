@@ -75,6 +75,10 @@ fs.mkdirSync(out,{recursive:true});
   console.log('Cold Library click to first visible card',Date.now()-opened,'ms');
   await p.setViewportSize({width:960,height:580});
   await p.screenshot({path:path.join(out,'compact.png')});
+  check('At least two rows of thumbnails fit at minimum size',await p.evaluate(()=>{
+   const grid=document.querySelector('#libGrid'),cards=[...grid.querySelectorAll('[data-item-id]')];
+   return cards[7].getBoundingClientRect().top+100<=grid.getBoundingClientRect().bottom;
+  }),true);
   check('Compact Library toolbar fits',await p.evaluate(()=>[...document.querySelectorAll('#libModal button:not(.x),#libModal input')].filter(e=>e.getBoundingClientRect().right>innerWidth).length),0);
   await p.setViewportSize({width:1366,height:768});
   await click('#libAll');check('Select all across pages',await count(),100);

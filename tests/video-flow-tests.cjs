@@ -18,6 +18,38 @@ await test('Export file opens format selection and writes a playable output',asy
 await test('Preview, timeline and actions stay visible at common window sizes',async()=>{const sizes=[];for(const [width,height] of [[1440,1000],[1366,768],[1024,768],[850,700]]){await p.setViewportSize({width,height});await ev(()=>flowOpen());await p.waitForTimeout(200);const boxes=await ev(()=>Object.fromEntries(['.vprev','.vtl','.veditbar'].map(s=>{const r=document.querySelector(s).getBoundingClientRect();return[s,{top:r.top,bottom:r.bottom,left:r.left,right:r.right,width:r.width,height:r.height}]})));const overlap=await ev(()=>{const a=document.querySelector('.vmain').getBoundingClientRect(),b=document.querySelector('.vside').getBoundingClientRect();return Math.max(0,Math.min(a.right,b.right)-Math.max(a.left,b.left))*Math.max(0,Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top))});assert.equal(overlap,0,'preview/timeline overlap the inspector');for(const [name,r] of Object.entries(boxes)){assert.ok(r.left>=0&&r.right<=width,name+' outside width '+JSON.stringify(r));assert.ok(r.height>30,name+' too short');await p.locator(name).scrollIntoViewIfNeeded();const box=await p.locator(name).boundingBox();assert.ok(box.y>=0&&box.y+Math.min(box.height,50)<=height,name+' cannot be reached')}await ev(()=>document.querySelector('.vwrap').scrollTop=0);await p.screenshot({path:path.join(out,'editor-'+width+'x'+height+'.png')});if(width===1366){await p.locator('[data-tab=export]').click();await p.screenshot({path:path.join(out,'export-1366x768.png')})}if(width<900){await p.locator('[data-tab=export]').scrollIntoViewIfNeeded();await p.locator('[data-tab=export]').click();await p.locator('[data-a=exportfile]').click();assert.equal(await p.locator('#saveAsModal').isVisible(),true);await p.locator('#saveAsModal [data-x]').click()}sizes.push({width,height,boxes})}return sizes});
 await test('Voice-over records, stops, releases the microphone and supports Undo/Redo',async()=>{await p.setViewportSize({width:1366,height:768});await ev(()=>flowOpen());await p.locator('[data-tab=audio]').click();await p.locator('[data-a=rec]').click();await p.waitForFunction(()=>__openMics===1);await p.waitForTimeout(650);await p.locator('[data-a=rec]').click();await p.waitForFunction(()=>__T.vid._ctl.getProject().aud.length===1);const audio=await ev(()=>{const e=__T.vid._ctl.getProject(),a=e.aud[0];return{start:a.start,length:a.b-a.a,name:e.srcs.find(s=>s.id===a.src).name,microphones:__openMics}});assert.ok(Math.abs(audio.start-.5)<.01);assert.ok(audio.length>.4&&audio.length<2);assert.equal(audio.name,'Voice-over');assert.equal(audio.microphones,0);await p.locator('[data-a=undo]').click();assert.equal(await ev(()=>__T.vid._ctl.getProject().aud.length),0);await p.locator('[data-a=redo]').click();assert.equal(await ev(()=>__T.vid._ctl.getProject().aud.length),1);return audio});
 await test('Cancel an active GIF export, keep the project, then export successfully',async()=>{await ev(()=>flowOpen());const original=await ev(()=>__T.vid._ctl.getProject().clips[0]);const r=await p.locator('.vtl').boundingBox();await p.locator('.vtl').click({position:{x:r.width/2,y:46}});for(let i=0;i<8;i++)await p.locator('[data-a=dupclip]').click();const before=await ev(()=>({project:JSON.stringify(__T.vid._ctl.getProject()),saved:__saved.length,duration:__T.vid._ctl.duration()}));await p.locator('[data-tab=export]').click();await p.locator('[data-a=gif]').click();await p.locator('[data-a=stop]').click();await p.waitForFunction(()=>!__T.vid._ctl.exporting);assert.equal(await ev(()=>JSON.stringify(__T.vid._ctl.getProject())),before.project);assert.equal(await ev(()=>__saved.length),before.saved);for(const[r,value]of [['in','0'],['out','1']]){await p.locator('[data-r='+r+']').fill(value);await p.locator('[data-r='+r+']').press('Tab')}await p.locator('[data-a=trim]').click();await p.locator('[data-a=gif]').click();await p.waitForFunction(n=>__saved.length>n,before.saved);const header=await ev(()=>String.fromCharCode(...new Uint8Array(__saved.at(-1).data).slice(0,6)));assert.ok(header.startsWith('GIF8'));return{cancelledDuration:before.duration,originalSource:original.src,successfulGif:header}});
+await test('Stop keeps Quit and Update guarded until video finalization hands the take to the library',async()=>{
+ const result=await ev(async()=>{
+   const c=QA.canvas(320,180),g=c.getContext('2d'),st=c.captureStream(15),ac=new AudioContext();
+   const tone=ac.createOscillator(),dst=ac.createMediaStreamDestination();
+   tone.connect(dst);tone.start();st.addTrack(dst.stream.getAudioTracks()[0]);
+   let frame=0,held=false,release;
+   const iv=setInterval(()=>{g.fillStyle=frame++%2?'#049':'#704';g.fillRect(0,0,320,180)},60);
+   const before=__T.S.items.length,flags=[],ui=[];
+   const original=VExport.alignRecording,setRecording=bench.setRecording,recUI=bench.recUI;
+   const gate=new Promise(r=>{release=r});
+   bench.setRecording=on=>flags.push(on);bench.recUI=on=>ui.push(on);
+   VExport.alignRecording=async(...args)=>{held=true;await gate;return original(...args)};
+   try{
+     await ac.resume();await __T.beginRecording(st,st,null,null);
+     await QA.sleep(850);__T.rec.stop();
+     await QA.until(()=>held,15000);
+     const during={busy:__T.updateBusy103().length>0,recording:flags.at(-1),bar:ui.at(-1),items:__T.S.items.length-before};
+     release();await QA.until(()=>!__T.rec&&__T.S.items.length>before,15000);
+     const take=__T.S.items[0];
+     let stored;
+     for(let n=0;n<100&&!stored;n++){stored=await __T.dbRead(take.id);if(!stored)await QA.sleep(50)}
+     return{during,flags,ui,items:__T.S.items.length-before,stored:stored?.blob?.size||0,bytes:take.blob.size};
+   }finally{
+     release();clearInterval(iv);st.getTracks().forEach(t=>t.stop());tone.stop();await ac.close();
+     VExport.alignRecording=original;bench.setRecording=setRecording;bench.recUI=recUI;
+   }
+ });
+ assert.deepEqual(result.during,{busy:true,recording:true,bar:false,items:0});
+ assert.deepEqual(result.flags,[true,false]);assert.deepEqual(result.ui,[true,false]);
+ assert.equal(result.items,1);assert.ok(result.bytes>0);assert.equal(result.stored,result.bytes);
+ return result;
+});
 results.push({name:'No renderer errors',pass:!errors.length,errors});
 }finally{fs.writeFileSync(path.join(out,'video-flow-results.json'),JSON.stringify(results,null,2));await b.close()}if(results.some(r=>!r.pass))process.exitCode=1;
 })().catch(e=>{console.error(e);process.exitCode=1});

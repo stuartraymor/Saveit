@@ -59,6 +59,112 @@ await test('The entire preview and annotation canvas fit inside the stage at min
    }
  }finally{await p.setViewportSize({width:1366,height:900})}
 });
+const settle=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+const button=action=>p.locator('[data-a='+action+']');
+const view=()=>p.evaluate(()=>{
+ const tl=document.querySelector('.vtl'),port=tl.parentElement,c=__T.vid._ctl;
+ const span=tl.clientWidth-22;
+ return{width:port.clientWidth,left:port.scrollLeft,span,head:11+c.time/c.duration()*span-port.scrollLeft};
+});
+await test('Timeline zoom controls stay together at narrow desktop widths',async()=>{
+ try{
+   for(const width of [960,1024,1102,1200,1366]){
+     await p.setViewportSize({width,height:768});await settle();
+     const row=await p.evaluate(()=>['zout','zin','fit','snapping'].map(a=>{
+       const r=document.querySelector('[data-a='+a+']').getBoundingClientRect();
+       return Math.round(r.top+r.height/2);
+     }));
+     assert.equal(new Set(row).size,1,'split controls at '+width+'px '+row);
+     assert.equal(await p.locator('.vmain').evaluate(n=>n.scrollWidth>n.clientWidth),false);
+   }
+ }finally{await p.setViewportSize({width:1366,height:900})}
+});
+await test('Home, End and stepping keep the paused playhead visible on a zoomed timeline',async()=>{
+ try{
+   for(let i=0;i<3;i++)await button('zin').click();
+   await settle();const start=await view();assert.ok(start.span>start.width*3);
+   for(const key of ['End','Shift+ArrowLeft','Home','Shift+ArrowRight','ArrowLeft']){
+     await p.keyboard.press(key);await settle();
+     const pos=await view();
+     assert.ok(pos.head>=0&&pos.head<=pos.width,key+' lost the playhead '+JSON.stringify(pos));
+   }
+ }finally{await button('fit').click();await settle()}
+});
+await test('Ctrl+wheel zoom holds the time under the pointer even away from the playhead',async()=>{
+ try{
+   await p.keyboard.press('Home');await settle();
+   const r=await p.locator('.vtlwrap').boundingBox(),x=Math.round(r.width*.75),initial=await view();
+   await p.mouse.move(r.x+x,r.y+40);await p.keyboard.down('Control');
+   try{await p.mouse.wheel(0,-120)}finally{await p.keyboard.up('Control')}
+   await p.waitForFunction(()=>document.querySelector('.vtl').clientWidth>document.querySelector('.vtlwrap').clientWidth);
+   await settle();const zoomed=await view();
+   assert.ok(Math.abs((x-11)/initial.span*zoomed.span+11-zoomed.left-x)<2,JSON.stringify(zoomed));
+ }finally{await button('fit').click();await settle()}
+});
+await test('Large preview enlarges playback, escapes from Loop and preserves timeline state',async()=>{
+ assert.equal(await button('preview').count(),1);
+ const before=await p.evaluate(()=>__T.vid._ctl.getProject()),range=await marks();
+ try{
+   for(const width of [1366,960]){
+     await p.setViewportSize({width,height:width===960?620:768});await settle();
+     const normal=await p.locator('.vprev').boundingBox();
+     await button('preview').click();await settle();
+     const large=await p.locator('.vprev').boundingBox();
+     assert.ok(large.width>normal.width&&large.height>normal.height,JSON.stringify({normal,large}));
+     assert.equal(await p.locator('.vside').isVisible(),false);
+     assert.equal(await p.locator('.vtl').isVisible(),false);
+     assert.equal(await button('play').isVisible(),true);
+     await p.screenshot({path:path.join(out,'large-preview-'+width+'.png')});
+     await p.locator('[data-r=loop]').focus();await p.keyboard.press('Escape');await settle();
+     assert.equal(await p.locator('.vside').isVisible(),true);
+     assert.equal(await p.locator('.vtl').isVisible(),true);
+     assert.deepEqual(await marks(),range);
+   }
+   await button('tog').click();await button('preview').click();await button('preview').click();
+   assert.equal(await p.locator('.vtl').isVisible(),false);
+   await button('tog').click();
+   assert.deepEqual(await p.evaluate(()=>__T.vid._ctl.getProject()),before);
+ }finally{await p.setViewportSize({width:1366,height:900})}
+});
+await test('Large preview closes on tool or library item changes',async()=>{
+ assert.equal(await button('preview').count(),1);
+ await button('preview').click();await p.locator('#rail [data-t=highlight]').click();
+ assert.equal(await p.locator('.vside').isVisible(),true);
+ await p.locator('#videoBtn80').click();await button('preview').click();
+ await p.locator('#thumbs .thumb').filter({hasText:'IMAGE'}).first().click();
+ await p.locator('#thumbs .thumb').filter({hasText:'VIDEO'}).first().click();
+ await p.waitForFunction(()=>__T.vid?._ctl?._dbg?.ready);
+ assert.equal(await p.locator('.vside').isVisible(),true);
+ assert.equal(await p.locator('.vtl').isVisible(),true);
+});
+await test('Seeking while previewing shows the new playhead on return to a zoomed timeline',async()=>{
+ try{
+   for(let i=0;i<3;i++)await button('zin').click();
+   await p.keyboard.press('End');await settle();
+   await button('preview').click();await p.keyboard.press('Home');
+   await p.keyboard.press('Escape');await settle();
+   const start=await view();assert.ok(start.head>=0&&start.head<=start.width,JSON.stringify(start));
+   await button('tog').click();await p.keyboard.press('End');
+   await button('tog').click();await settle();
+   const end=await view();assert.ok(end.head>=0&&end.head<=end.width,JSON.stringify(end));
+ }finally{await button('fit').click();await settle()}
+});
+await test('Large preview plays and pauses without applying hidden split or deletion shortcuts',async()=>{
+ await p.keyboard.press('Home');await settle();
+ await p.locator('.vtl').click({position:{x:127,y:45}});
+ const project=()=>p.evaluate(()=>__T.vid._ctl.getProject());
+ const before=await project();
+ assert.equal(await p.evaluate(()=>__T.vid._ctl._dbg.sel?.type),'clip');
+ await button('preview').click();
+ try{
+   await button('play').click();
+   await p.waitForFunction(()=>__T.vid._ctl.time>.1);
+   await button('play').click();
+   assert.equal(await p.evaluate(()=>__T.vid._ctl._dbg.eng.playing),false);
+   await p.keyboard.press('s');await p.keyboard.press('Delete');
+   assert.deepEqual(await project(),before);
+ }finally{await p.keyboard.press('Escape')}
+});
 await test('Image editing keeps its global Undo/Redo controls',async()=>{await p.locator('#thumbs .thumb').filter({hasText:'IMAGE'}).first().click();assert.equal(await p.locator('#undoBtn').isVisible(),true);assert.equal(await p.locator('#redoBtn').isVisible(),true)});
 }finally{fs.writeFileSync(path.join(out,'timeline-control-results.json'),JSON.stringify(results,null,2));await b.close()}if(results.some(r=>!r.pass))process.exitCode=1;
 })().catch(e=>{console.error(e);process.exitCode=1});

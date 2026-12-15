@@ -10,7 +10,29 @@ const test=async(name,fn)=>{try{const detail=await fn();results.push({name,pass:
 await test('Real runtime uses matching version and isolated profile',async()=>{const r=await app.evaluate(({app})=>({version:app.getVersion(),profile:app.getPath('userData'),source:app.getAppPath(),electron:process.versions.electron}));assert.equal(r.version,require('../app/package.json').version);assert.equal(path.resolve(r.profile),profile);assert.equal(path.resolve(r.source),source);assert.equal(r.electron,require('../app/package.json').electronVersion);return r});
 await page.locator('#file').setInputFiles(fixture);await page.waitForSelector('.aclip94');
 await test('Voice preset opens real controls and draws response diagram',async()=>{await page.locator('[data-a="master"]').click();await page.locator('[data-applypreset114]').click();assert.equal(await page.locator('[data-editfx]').count(),3);assert.equal(await page.locator('svg[aria-label="Compression curve"]').count(),1);await page.locator('[data-i="expandfx114"]').click();assert.equal(await page.locator('.fx-dialog114 [data-fxnumber="thresholdDb"]').count(),1);await page.keyboard.press('Escape')});
-await test('Local-file AudioWorklet playback runs with responsive stereo meters',async()=>{await page.locator('[data-a="play"]').click();await page.waitForTimeout(250);assert.match(await page.locator('[data-a="play"]').textContent(),/Pause/);assert.ok(Number(await page.locator('[data-r="meter"]').getAttribute('aria-valuenow'))>0);assert.ok(Number(await page.locator('[data-r="leftDb"]').textContent())>-60);await page.locator('[data-a="play"]').click()});
+await test('Local-file AudioWorklet playback runs with responsive stereo meters',async()=>{
+ const started=Date.now();
+ await page.locator('[data-a="play"]').click();
+ try{
+  // Pause appears before the first worklet samples arrive. Read both meters and
+  // the transport on the same animation frame, bounded by the page timeout.
+  const sample=await page.waitForFunction(()=>{
+   const button=document.querySelector('[data-a="play"]').textContent;
+   const meter=Number(document.querySelector('[data-r="meter"]').getAttribute('aria-valuenow'));
+   const db=side=>parseFloat(document.querySelector('[data-r="'+side+'Db"]').textContent);
+   const left=db('left'),right=db('right');
+   if(/Pause/.test(button)&&meter>0&&Number.isFinite(left)&&Number.isFinite(right))
+    return {button,meter,left,right,time:document.querySelector('[data-r="time"]').textContent}
+  });
+  const reading=await sample.jsonValue();await sample.dispose();
+  assert.match(reading.button,/Pause/);
+  assert.ok(reading.meter>0&&reading.left>-60&&reading.right>-60,JSON.stringify(reading));
+  return {...reading,elapsedMs:Date.now()-started}
+ }finally{
+  // Avoid restarting a short fixture if playback ended while the host was busy.
+  await page.evaluate(()=>document.querySelector('[data-a="play"][data-state="pause"]')?.click())
+ }
+});
 await test('Native limiter export contains peaks at the selected ceiling',async()=>{for(let i=0;i<3;i++)await page.locator('[data-enable]').nth(i).click();await page.locator('[data-addfx114="limiter"]').click();await page.locator('[data-fxnumber="ceilingDb"]').fill('-6');await page.locator('[data-fxnumber="ceilingDb"]').press('Tab');const target=path.join(out,'Limited voice.wav');await app.evaluate(({dialog},target)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:target})},target);await page.locator('[data-a="save"]').click();await page.waitForFunction(()=>document.querySelector('.toast')?.textContent.startsWith('Saved the audio'));const b=fs.readFileSync(target);let peak=0;for(let i=44;i<b.length;i+=2)peak=Math.max(peak,Math.abs(b.readInt16LE(i)/32768));assert.ok(peak<=10**(-6/20)+.0001&&peak>.49,peak);return{peak,channels:b.readUInt16LE(22),bytes:b.length}});
 await test('Precise range and expanded controls are usable at compact window size',async()=>{await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setContentSize(1000,700));await page.locator('[data-r="rangeStart"]').fill('.5');await page.locator('[data-r="rangeStart"]').press('Tab');await page.locator('[data-r="rangeEnd"]').fill('1.25');await page.locator('[data-r="rangeEnd"]').press('Tab');await page.locator('[data-a="master"]').click();await page.locator('[data-editfx]').last().click();await page.locator('[data-i="expandfx114"]').click();const r=await page.locator('.fx-dialog114 .box').boundingBox(),size=await page.evaluate(()=>({w:innerWidth,h:innerHeight}));assert.ok(r.x>=0&&r.y>=0&&r.x+r.width<=size.w+1&&r.y+r.height<=size.h+1);await page.screenshot({path:path.join(out,'audio114-native-controls.png')});await page.keyboard.press('Escape')});
 await page.waitForTimeout(800);await app.evaluate(({app})=>{app.isQuitting=true});await app.close();app=await launch();page=await app.firstWindow();page.setDefaultTimeout(12000);page.on('pageerror',e=>errors.push(e.stack));await page.waitForFunction(()=>document.body.dataset.catalogCount);

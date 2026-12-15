@@ -218,7 +218,11 @@ function register(deps) {
   const fail = e => ({ ok: false, code: e && e.code || 'error', message: e instanceof UpdateError ? e.message : 'Something went wrong while updating. Saveit was not changed.' });
   ipcMain.handle('update-check', async e => {
     mainSender(e); if (working || applying) return { ok: false, code: 'busy', message: 'An update step is already running.' };
-    working = true; try { info = await check(app.getVersion()); staged = null; return { ok: true, canInstall: !!installLayout(), ...info, zipUrl: undefined, sigUrl: undefined, shaUrl: undefined }; }
+    working = true; try {
+      info = await check(app.getVersion()); staged = null;
+      const runtime = process.versions.electron, recommended = require('./package.json').electronVersion;
+      return { ok: true, canInstall: !!installLayout(), ...info, runtime, recommended, zipUrl: undefined, sigUrl: undefined, shaUrl: undefined };
+    }
     catch (err) { info = null; return fail(err); } finally { working = false; }
   });
   ipcMain.handle('update-download', async e => {

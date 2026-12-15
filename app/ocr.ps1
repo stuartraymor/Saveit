@@ -97,10 +97,25 @@ function Read-Bitmap($bmp) { $bmp.Save($tilePath,[System.Drawing.Imaging.ImageFo
   try { $dec=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder]); $sbm=Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); return (Await ($engine.RecognizeAsync($sbm)) ([Windows.Media.Ocr.OcrResult])) } finally { if($sbm){$sbm.Dispose()}; $stream.Dispose() } }
 # add a recognised line; map(x,y) turns positions in the read bitmap into positions in the original picture
 # keep (optional): only words for which it returns true are added
-function Add-Lines($result,[scriptblock]$map,[double]$k,[string]$how,[scriptblock]$keep=$null) { foreach ($line in $result.Lines) { $words=@();$left=[double]::MaxValue;$top=[double]::MaxValue;$right=0;$bottom=0
+function Add-Lines($result,[scriptblock]$map,[double]$k,[string]$how,[scriptblock]$keep=$null) {
+  # Windows returns deskewed rectangles. Restore the position of each word
+  # before separating columns or testing for missing words in the original.
+  $a=[double]$result.TextAngle * [Math]::PI/180
+  if ($a) {
+    $cos=[Math]::Cos($a); $sin=[Math]::Sin($a)
+    if ($how -eq 'first') { $mx=$sw/2; $myCentre=$sh/2 }
+    else { $mx=$pb.Width/2; $myCentre=$pb.Height/2 }
+  }
+  foreach ($line in $result.Lines) { $words=@();$left=[double]::MaxValue;$top=[double]::MaxValue;$right=0;$bottom=0
   # 10.3.12: a re-read keeps code operators, and quotes or brackets that sit in a line with real words (the " of console.log("Free); other lone marks are noise
   $real=@($line.Words|Where-Object{$_.Text -match '[A-Za-z0-9]'}).Count -gt 0
-  foreach ($word in $line.Words) { if ($how -eq 'recovered' -and $word.Text -notmatch '[A-Za-z0-9]' -and $word.Text -notmatch '^(=>|==|!=|<=|>=|&&|\|\||->|===|!==)$' -and -not ($real -and $word.Text -match '^["''`()\[\]{};,]{1,3}$')) { continue }; $r=$word.BoundingRect; if ($keep -and -not (& $keep $r)) { continue }; if ($how -eq 'recovered' -and $word.Text -match '^[lI|!]$') { continue }; $p=& $map $r.X $r.Y;$ww=$r.Width/$k;$hh=$r.Height/$k
+  foreach ($word in $line.Words) { if ($how -eq 'recovered' -and $word.Text -notmatch '[A-Za-z0-9]' -and $word.Text -notmatch '^(=>|==|!=|<=|>=|&&|\|\||->|===|!==)$' -and -not ($real -and $word.Text -match '^["''`()\[\]{};,]{1,3}$')) { continue }; $r=$word.BoundingRect; if ($keep -and -not (& $keep $r)) { continue }; if ($how -eq 'recovered' -and $word.Text -match '^[lI|!]$') { continue }
+   $wx=$r.X; $wy=$r.Y
+   if ($a) {
+     $dx=$wx+$r.Width/2-$mx; $dy=$wy+$r.Height/2-$myCentre
+     $wx+=($cos-1)*$dx-$sin*$dy; $wy+=$sin*$dx+($cos-1)*$dy
+   }
+   $p=& $map $wx $wy;$ww=$r.Width/$k;$hh=$r.Height/$k
    $words+=@{text=$word.Text;how=$how;rect=@{x=$p[0];y=$p[1];w=$ww;h=$hh}};$left=[Math]::Min($left,$p[0]);$top=[Math]::Min($top,$p[1]);$right=[Math]::Max($right,$p[0]+$ww);$bottom=[Math]::Max($bottom,$p[1]+$hh) }
   if ($words.Count -gt 0) { $script:lines.Add(@{text=(($words|ForEach-Object{$_.text}) -join ' ');words=@($words);rect=@{x=$left;y=$top;w=$right-$left;h=$bottom-$top}}) } } }
 # Reads one picture (the original, or a cleaned or re-proportioned copy of it) into $script:lines
@@ -125,10 +140,16 @@ function Read-Source($source) {
    $tile=$source.Clone([System.Drawing.Rectangle]::new($x,$y,$w,$h),[System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
    $sw=[int][Math]::Round($w*$Scale);$sh=[int][Math]::Round($h*$Scale);$sb=New-Object System.Drawing.Bitmap($sw,$sh,[System.Drawing.Imaging.PixelFormat]::Format32bppArgb);$gr=[System.Drawing.Graphics]::FromImage($sb);$gr.InterpolationMode=[System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;$gr.PixelOffsetMode=[System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality;$gr.DrawImage($tile,0,0,$sw,$sh);$gr.Dispose();$tile.Dispose()
    try {
-    $tx=$x;$ty=$y;$result=Read-Bitmap $sb
+    $tx=$x;$ty=$y;$result=Read-Bitmap $sb; $firstLine=$script:lines.Count
     Add-Lines $result { param($a,$b) @(($a/$Scale+$tx),($b/$Scale+$ty)) } $Scale 'first'
     if (-not $NoRecover) {
-     $rects=[System.Collections.Generic.List[float]]::new(); foreach ($line in $result.Lines) { foreach ($word in $line.Words) { $r=$word.BoundingRect; $rects.AddRange([float[]]@($r.X,$r.Y,$r.Width,$r.Height)) } }
+     $rects=[System.Collections.Generic.List[float]]::new()
+     for ($i=$firstLine;$i -lt $script:lines.Count;$i++) {
+       foreach ($word in $script:lines[$i].words) {
+         $r=$word.rect
+         $rects.AddRange([float[]]@((($r.x-$tx)*$Scale),(($r.y-$ty)*$Scale),($r.w*$Scale),($r.h*$Scale)))
+       }
+     }
      $boxes=[Gaps]::Find($sb,$rects.ToArray(),[int](5*$Scale),[int](60*$Scale))
      for ($k=0;$k -lt $boxes.Length;$k+=4) {
       $bx=$boxes[$k];$by=$boxes[$k+1];$bw=$boxes[$k+2];$bh=$boxes[$k+3];$m=[int]($bh*.5);$my=[int]($bh*.12);$cx=[Math]::Max(0,$bx-$m);$cy=[Math]::Max(0,$by-$my);$cw=[Math]::Min($sw-$cx,$bw+2*$m);$ch=[Math]::Min($sh-$cy,$bh+2*$my);$pad=30
@@ -161,6 +182,45 @@ function Read-Pass($bmp,$fx,$fy,$how) { $script:lines=[System.Collections.Generi
  try { Read-Source $src } finally { if (-not [object]::ReferenceEquals($src,$bmp)) { $src.Dispose() } }
  if ($fx -ne 1 -or $fy -ne 1) { foreach ($l in $script:lines) { foreach ($r in @($l.rect)+@($l.words|ForEach-Object{$_.rect})) { $r.x/=$fx;$r.w/=$fx;$r.y/=$fy;$r.h/=$fy } } }
  @{lines=$script:lines;score=[Prep]::Score([string[]]@($script:lines|ForEach-Object{$_.text}));how=$how} }
+# A long URL or path can lose a segment while its punctuation or extension
+# survives. A smaller grid can separate merged text in a large capture;
+# small, coloured file names benefit from enlarging the cleaned bitmap.
+# Require agreement with the original reading on both sides of the gap.
+function Recover-TokenGaps($source,$cleaned,$best) {
+  $targets=@()
+  foreach ($line in $best.lines) {
+    for ($j=1;$j -lt $line.words.Count;$j++) {
+      $left=$line.words[$j-1]; $right=$line.words[$j]
+      if ($right.rect.x-($left.rect.x+$left.rect.w) -lt 3*$line.rect.h) { continue }
+      $extension=$right.text -match '^\.[\p{L}][\p{L}\p{N}]{0,9}$'
+      if (!$extension -and ($left.text -notmatch '[/\\]' -or $right.text -notmatch '^[^\p{L}\p{N}]+$')) { continue }
+      $targets+=@{line=$line; extension=$extension; prefix=($line.words[0..($j-1)].text -join ''); suffix=($line.words[$j..($line.words.Count-1)].text -join '')}
+      break
+    }
+  }
+  if (!$targets.Count) { return }
+  $script:extra=$true
+  foreach ($k in @(3.4,0.8,0.9)) {
+    $pending=@($targets | Where-Object { !$_.done -and $_.extension -eq ($k -gt 1) })
+    if (!$pending.Count) { continue }
+    $script:extraScales=@($k)
+    $image=if ($k -gt 1) { $cleaned } else { $source }
+    $pass=Read-Pass $image 1 1 'resampled'
+    foreach ($t in $pending) {
+      $r=$t.line.rect
+      foreach ($candidate in $pass.lines) {
+        $u=$candidate.rect
+        if ([Math]::Abs(($r.y+$r.h/2)-($u.y+$u.h/2)) -gt $r.h*0.5 -or [Math]::Abs($r.x-$u.x) -gt $r.h) { continue }
+        $text=$candidate.words.text -join ''
+        if ($text.Length -le $t.prefix.Length+$t.suffix.Length+1 -or !$text.StartsWith($t.prefix,[StringComparison]::Ordinal) -or !$text.EndsWith($t.suffix,[StringComparison]::Ordinal)) { continue }
+        if ($t.extension -and $text.Substring($t.prefix.Length,$text.Length-$t.prefix.Length-$t.suffix.Length) -notmatch '[/\\]') { continue }
+        $t.line.words=$candidate.words; $t.line.text=$candidate.text; $t.line.rect=$u; $t.done=$true
+        $best.how='gap-recovered'
+        break
+      }
+    }
+  }
+}
 function Read-Picture([string]$Path) {
 $tilePath=Join-Path ([System.IO.Path]::GetDirectoryName($Path)) 'tile.png'
 $script:extra=$false; $script:extraScales=@(2)
@@ -207,6 +267,7 @@ try {
       if ($ms -gt $best.score+0.5) { $best=@{lines=$m;score=$ms;how="original+$($t[3])"} } }
     }
    }
+   Recover-TokenGaps $original $nb $best
   } finally { $nb.Dispose() }
  }
  $lines=$best.lines

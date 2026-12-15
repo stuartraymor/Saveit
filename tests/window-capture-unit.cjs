@@ -17,6 +17,34 @@ function picture(width, height, method = 1) {
   return { head, body };
 }
 (async () => {
+  // Electron 45 sometimes returns empty NativeImages for valid, capturable windows.
+  // Exercise the picker with fake desktop sources so this also runs without a desktop.
+  {
+    const main = require('fs').readFileSync(require.resolve('../app/main.js'), 'utf8');
+    const picker = main.slice(main.indexOf('async function listWindowSources('), main.indexOf('// ---------- scrolling capture'));
+    const image = { isEmpty: () => false, toDataURL: () => 'data:image/png;base64,AAAA' };
+    const empty = { isEmpty: () => true, toDataURL: () => assert.fail('empty image encoded') };
+    const sources = [
+      { id: 'window:1:0', name: 'Own overlay', thumbnail: image },
+      { id: 'window:2:0', name: 'Saveit editor', thumbnail: empty },
+      { id: 'window:3:0', name: '', thumbnail: image },
+      { id, name: 'SvFix Normal', thumbnail: empty, appIcon: image },
+      { id: 'window:4:0', name: 'SvFix Flat', thumbnail: image, appIcon: empty }
+    ];
+    const scope = {
+      BrowserWindow: { getAllWindows: () => [{ getMediaSourceId: () => 'window:1:0' }] },
+      desktopCapturer: { getSources: async () => sources },
+      grabDisplay: async () => ({ resize: () => image }),
+      overlayWindow: (_, page, { list }) => { assert.equal(page, 'picker.html'); return list; }
+    };
+    require('vm').runInNewContext(picker, scope);
+    const list = await scope.pickWindow({ bounds: { width: 800 } });
+    assert.deepEqual(Array.from(list, w => [w.id, w.name, w.thumb, w.icon]), [
+      [id, 'SvFix Normal', '', image.toDataURL()],
+      ['window:4:0', 'SvFix Flat', image.toDataURL(), '']
+    ]);
+    console.log('PASS picker keeps windows without previews and filters own and unnamed windows');
+  }
   // the picture comes back at exactly the size the helper reports (odd sizes too), in pieces of any size
   { const { head, body } = picture(285, 171), seen = [];
     const shot = await readWindow('123', fakeHelper([head.subarray(0, 7), Buffer.concat([head.subarray(7), body.subarray(0, 1000)]), body.subarray(1000)], 0, seen));
