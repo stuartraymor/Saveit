@@ -109,6 +109,8 @@ $T = @(
   @{ n='audio-export-tests';            k='browser';   areas='audio' }
   @{ n='audio-pitch-tests';             k='browser';   areas='audio' }
   @{ n='audio-interruption-tests';      k='browser';   areas='audio' }
+  @{ n='audio-preview-tests';           k='browser';   areas='audio' }
+  @{ n='audio-tail-tests';              k='browser';   areas='audio' }
   @{ n='voice-effects-tests';           k='browser';   areas='audio' }
   @{ n='native-grabtext-window';        k='native';    areas='grabtext,library'; quick=1 }
   @{ n='native-grabtext-10312';         k='nativeOcr'; areas='grabtext' }

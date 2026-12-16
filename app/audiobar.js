@@ -34,19 +34,32 @@ const AUDIOBAR = (() => {
       ui(); save(); restartMeters();
     }
     // ---- live level bars (only while Audio is chosen and the window is visible) ----
-    let meters = [], tick = 0, ctx = null;
-    function stopMeters() { clearInterval(tick); tick = 0; for (const m of meters) { try { m.stream.getTracks().forEach(t => t.stop()); m.src.disconnect(); } catch (_) {} } meters = []; [1, 2].forEach(n => draw(n, 0)); }
+    let meters = [], tick = 0, ctx = null, generation = 0;
+    function stopMeters() {
+      // Device access may finish after the window hides or a recording starts.
+      generation++;
+      clearInterval(tick); tick = 0;
+      for (const m of meters) { try { m.stream.getTracks().forEach(t => t.stop()); m.src.disconnect(); } catch (_) {} }
+      meters = []; [1, 2].forEach(n => draw(n, 0));
+    }
     async function restartMeters() {
       stopMeters(); if (!active || document.visibilityState !== 'visible' || typeof DEVICES === 'undefined') return;
-      const want = get().mics, gen = (restartMeters.gen = (restartMeters.gen || 0) + 1);
+      const want = get().mics, gen = generation;
+      const current = () => gen === generation && active && document.visibilityState === 'visible';
       try { ctx = ctx || new AudioContext(); if (ctx.state === 'suspended') await ctx.resume().catch(() => {}); } catch (_) { return; }
       for (let i = 0; i < want.length; i++) {
+        if (!current()) return;
+        let stream;
         try {
-          const { stream } = await DEVICES.open('mic', want[i]);
-          if (gen !== restartMeters.gen || !active) { stream.getTracks().forEach(t => t.stop()); return; }
+          ({ stream } = await DEVICES.open('mic', want[i]));
+          if (!current()) { stream.getTracks().forEach(t => t.stop()); return; }
           const src = ctx.createMediaStreamSource(stream), an = ctx.createAnalyser(); an.fftSize = 1024; src.connect(an);
           meters.push({ n: i + 1, stream, src, an, buf: new Float32Array(an.fftSize), lv: 0 });
-        } catch (e) { draw(i + 1, -1); (i === 0 ? m1 : m2).title = e.message || 'This microphone could not be started.'; }
+        } catch (e) {
+          stream?.getTracks().forEach(t => t.stop());
+          if (!current()) return;
+          draw(i + 1, -1); (i === 0 ? m1 : m2).title = e.message || 'This microphone could not be started.';
+        }
       }
       tick = setInterval(() => { for (const m of meters) { m.an.getFloatTimeDomainData(m.buf); let pk = 0; for (const v of m.buf) pk = Math.max(pk, Math.abs(v)); m.lv = Math.max(pk, m.lv * 0.82); draw(m.n, m.lv); } }, 60);
     }

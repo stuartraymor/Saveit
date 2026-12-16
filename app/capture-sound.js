@@ -3,7 +3,19 @@
 // AAC or moving the second microphone ahead of the first. No speaker output.
 (function(root){
 'use strict';
-function bus(ctx,tracks){
+function bus(ctx,tracks,singleMic=false){
+  // A physical microphone already supplies a stable device clock. Passing
+  // it through a second clock can insert zero blocks even with every frame
+  // present. Keep a separate track so replacing the stream's inputs and
+  // muting at Stop do not disturb the input monitor.
+  // Generated tracks can have a deviceId too. Only a physical capture
+  // endpoint supplies an audio device group in the supported runtimes.
+  const mic=tracks[0],device=singleMic&&tracks.length===1&&mic.getSettings?.();
+  if(device?.deviceId&&device.groupId){
+    const copy=mic.clone();
+    return {stream:new MediaStream([copy]),direct:true,ready:async()=>{},
+      mute(){copy.enabled=false},close(){copy.stop()}};
+  }
   const output=ctx.createMediaStreamDestination(),sources=[];
   if(tracks.length===1&&tracks[0].getSettings?.().channelCount===1)output.channelCount=1;
   for(const track of tracks){

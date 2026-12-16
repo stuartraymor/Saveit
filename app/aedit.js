@@ -58,7 +58,7 @@ async function record(o){const parts=[];
     if(o.sys){try{const ds=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true});ds.getVideoTracks().forEach(t=>t.stop());const at=ds.getAudioTracks();if(at.length)parts.push({name:'Computer sound',stream:new MediaStream(at)});else if(o.warn)o.warn('Computer sound is not available here, so only the microphone is recorded.')}catch(_){if(o.warn)o.warn('Computer sound could not be started, so only the microphone is recorded.')}}
   }catch(e){parts.forEach(p=>p.stream.getTracks().forEach(t=>t.stop()));throw e}
   if(!parts.length)throw Error('Choose an available audio input.');
-  let ctx,tick=0,paused=false,t0=0,pausedAt=0,pausedFor=0,stopped=false;
+  let ctx,tick=0,paused=false,t0=0,clockStart=0,pausedAt=0,pausedFor=0,stopped=false;
   function release(){
     clearInterval(tick);
     for(const p of parts){
@@ -74,7 +74,7 @@ async function record(o){const parts=[];
     const mime=['audio/webm;codecs=opus','audio/webm'].find(m=>MediaRecorder.isTypeSupported(m))||'';
     for(const p of parts){
       // Independent tracks share a render clock, including when one input stops.
-      p.bus=CaptureSound.bus(ctx,p.stream.getAudioTracks());
+      p.bus=CaptureSound.bus(ctx,p.stream.getAudioTracks(),parts.length===1&&o.mics.length===1);
       p.chunks=[];p.rec=new MediaRecorder(p.bus.stream,mime?{mimeType:mime,audioBitsPerSecond:192000}:{});
       p.rec.ondataavailable=e=>{if(e.data.size)p.chunks.push(e.data)};
       p.done=new Promise(r=>p.rec.onstop=r);
@@ -86,7 +86,7 @@ async function record(o){const parts=[];
   const ctl={parts:parts.map(p=>p.name),
     start(){
       if(stopped||t0)return;
-      t0=performance.now();
+      t0=performance.now();clockStart=ctx.currentTime;
       try{for(const p of parts){
         const tracks=p.stream.getAudioTracks();
         p.monitor=CaptureSound.watch(tracks,()=>paused?null:ctl.elapsed());
@@ -108,7 +108,24 @@ async function record(o){const parts=[];
       try{
         if(!t0)return null;
         clearInterval(tick);
-        for(const p of parts){p.monitor.stop();if(p.rec.state!=='inactive')p.rec.stop()}
+        // Silence the input at the button press. Let the queued samples reach
+        // the encoder before closing the final 60 ms Opus packet.
+        for(const p of parts){
+          p.monitor.stop();
+          p.bus.mute?.();
+          for(const track of p.stream.getAudioTracks())track.enabled=false;
+        }
+        if(!paused){
+          if(parts[0].bus.direct)await new Promise(r=>setTimeout(r,65));
+          else{
+            // The mix clock advances in bursts. Finish the next packet
+            // relative to the original start, including paused clock time.
+            const now=performance.now(),target=clockStart+(now-t0)/1000+.072;
+            while(ctx.state==='running'&&ctx.currentTime<target&&performance.now()-now<180)
+              await new Promise(r=>setTimeout(r,4));
+          }
+        }
+        for(const p of parts)if(p.rec.state!=='inactive')p.rec.stop();
         await Promise.all(parts.map(p=>p.done));
         const notes=parts.filter(p=>p.monitor.note()).map(p=>p.name+' — '+p.monitor.note());
         if(notes.length)o.warn?.(notes.join(' '));

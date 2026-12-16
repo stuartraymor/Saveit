@@ -53,6 +53,17 @@ function opusDuration(data){
   return frame*(code===3?(data[1]&63):code===0?1:2);
 }
 
+// A backlog can span several callbacks and still catch up. Bound each
+// advance by the lowest sustained offset later in the take. Ignore small
+// changes below the caller's threshold (same units as the offsets).
+function boundBacklog(offsets,threshold){
+  let ceiling=Infinity;
+  for(let i=offsets.length-6;i>=0;i--){
+    ceiling=Math.min(ceiling,Math.max(...offsets.slice(i,i+6)));
+    if(offsets[i]-ceiling>=threshold)offsets[i]=ceiling;
+  }
+}
+
 // Only called for our just-finished clocked recording. Chromium can stamp
 // two adjacent 60 ms packets on the same callback, despite retaining every
 // sample. Correct only bounded jitter when the packet count independently
@@ -75,9 +86,12 @@ async function alignRecording(blob,ms,timing){
       // Count only persistent displacement. A single late callback (often
       // followed immediately by its neighbor) is not a missing audio block.
       let shift=0;
-      const jumps=[];
+      const jumps=[],offsets=blocks.map(b=>b.delta);
+      // AAC repair already requires at least two missing 60 ms blocks.
+      // Do not move a smaller gap on evidence of normal pause jitter.
+      boundBacklog(offsets,120);
       for(let i=0;i+5<blocks.length;i++){
-        const floor=Math.min(...blocks.slice(i,i+6).map(b=>b.delta));
+        const floor=Math.min(...offsets.slice(i,i+6));
         if(floor-shift<48)continue;
         shift=Math.round(floor/60)*60;
         jumps.push({at:i*60,shift});
@@ -128,13 +142,16 @@ function opusClock(bytes){
     // A late packet followed by an on-time one must not insert silence
     // and then cut samples from the next packet during an edit.
     spans.length=0;
-    shift=Math.min(...offsets.slice(0,6));
+    shift=Math.max(0,Math.min(...offsets.slice(0,6)));
     spans.push({input:0,start:shift/1e6});
+    boundBacklog(offsets,40000);
+    // On resume the packet clock can step back even with complete sound.
+    // Only open a gap for a sustained advance. A decrease would place the
+    // next run on top of samples already present in the editor mix.
     for(let i=1;i+6<=offsets.length;i++){
-      if(Math.abs(offsets[i]-shift)<40000)continue;
-      const run=offsets.slice(i,i+6);
-      const next=offsets[i]>shift?Math.min(...run):Math.max(...run);
-      if(Math.abs(next-shift)<40000||Math.sign(next-shift)!==Math.sign(offsets[i]-shift))continue;
+      if(offsets[i]-shift<40000)continue;
+      const next=Math.min(...offsets.slice(i,i+6));
+      if(next-shift<40000)continue;
       shift=next;
       spans.push({input:i*.06,start:(i*60000+shift)/1e6});
     }

@@ -1280,14 +1280,15 @@ async function beginRecording(stream,recStream,cleanup,uiInfo,uiExtra){
     cleanup?.();for(const t of new Set([...stream.getTracks(),...recStream.getTracks()]))t.stop();
     window.bench?.recUI(false);toast('Video was not ready. Recording did not start. Try again.',7000);return;
   }finally{clearTimeout(timer)}
-  if($('#mic')?.checked){try{const {stream:m,fellBack}=await DEVICES.open('mic',devPick.mic);if(fellBack)toast('The chosen microphone was not found, so the default microphone is used.',5000);m.getAudioTracks().forEach(t=>recStream.addTrack(t))}catch(e){toast(e.message+' Recording without the microphone.',7000)}}
+  let micTrack;
+  if($('#mic')?.checked){try{const {stream:m,fellBack}=await DEVICES.open('mic',devPick.mic);micTrack=m.getAudioTracks()[0];if(fellBack)toast('The chosen microphone was not found, so the default microphone is used.',5000);m.getAudioTracks().forEach(t=>recStream.addTrack(t))}catch(e){toast(e.message+' Recording without the microphone.',7000)}}
   const aud=recStream.getAudioTracks();
   let mixAc=null,bus=null;
   if(aud.length){
     try{
       mixAc=CaptureSound.clock();
       await mixAc.resume();
-      bus=CaptureSound.bus(mixAc,aud);await bus.ready();
+      bus=CaptureSound.bus(mixAc,aud,aud.length===1&&aud[0]===micTrack);await bus.ready();
       recStream.addTrack(bus.stream.getAudioTracks()[0]);
       aud.forEach(t=>recStream.removeTrack(t));
     }catch(e){
@@ -1365,7 +1366,7 @@ $('#capBtn').onclick=()=>{if(rec){rec.stop();return}S.mode==='audio'?startAudioR
 // 9.9: quick audio recording from the capture bar. Each microphone and the computer sound become their own track.
 // 10.3.10: a second click or hotkey while the microphone or screen picker is still opening must not start a second recorder
 let audioRecStarting=false;
-async function startAudioRec(){if(rec||audioRecStarting)return;aud?.ctl?.pause?.();const o=audioBar98.get(),delay=+$('#delay').value||0;audioBar98.stop();let ctl;audioRecStarting=true;
+async function startAudioRec(){if(rec||audioRecStarting)return;aud?.ctl?.pause?.();const o=audioBar98.get(),delay=+$('#delay').value||0;audioBar98.setActive(false);let ctl;audioRecStarting=true;
   try{ctl=await AEdit.record({mics:o.mics,sys:o.sys,warn:m=>toast(m,7000),onLevel:lv=>{try{window.bench?.recLevel?.(lv)}catch(_){}}})}
   catch(e){audioRecStarting=false;toast('Could not start recording: '+(e.message||e),7000);audioBar98.setActive(false);audioBar98.setActive(S.mode==='audio');return}
   audioRecStarting=false;
@@ -1384,7 +1385,7 @@ async function startAudioRec(){if(rec||audioRecStarting)return;aud?.ctl?.pause?.
   else toast('Recording audio… press Stop when you are done.',4000);
   const begin=()=>{if(cancelled)return;try{ctl.start();started=true}catch(e){finish(null);toast('Could not start recording. '+(e.message||e),9000)}};
   delay?setTimeout(begin,delay*1000):begin()}
-function syncAreaOptions(){const v=S.mode==='video',a98=S.mode==='audio';$('.tleft').classList.toggle('amode',a98);$('#area').closest('label').hidden=a98;$('#clipWrap').hidden=a98||v;audioBar98.setActive(a98);$('#curWrap').hidden=a98;$('#cursorOn').disabled=v;$('#curWrap').title=v?'Windows always includes the mouse pointer in screen recordings. This option applies to screenshots.':'Show the mouse pointer in screenshots';$('#camWrap').hidden=!v;$('#sysWrap').hidden=!v;$('#micWrap').hidden=!v;
+function syncAreaOptions(){const v=S.mode==='video',a98=S.mode==='audio';$('.tleft').classList.toggle('amode',a98);$('#area').closest('label').hidden=a98;$('#clipWrap').hidden=a98||v;audioBar98.setActive(a98&&!audioRecStarting&&!rec?.audio);$('#curWrap').hidden=a98;$('#cursorOn').disabled=v;$('#curWrap').title=v?'Windows always includes the mouse pointer in screen recordings. This option applies to screenshots.':'Show the mouse pointer in screenshots';$('#camWrap').hidden=!v;$('#sysWrap').hidden=!v;$('#micWrap').hidden=!v;
   for(const val of ['steps','text','scroll']){const o=$('#area').querySelector(`option[value="${val}"]`);o.hidden=o.disabled=v}if(v&&['steps','text','scroll'].includes($('#area').value))$('#area').value='region';saveOpts();try{setCapLabel()}catch(e){}if(v)refreshDevices()}
 // ---------- recording devices ----------
 const devPick={mic:'',cam:''};try{Object.assign(devPick,JSON.parse(localStorage.getItem('saveit.devices')||'{}'))}catch(e){}

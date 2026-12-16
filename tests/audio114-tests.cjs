@@ -22,8 +22,34 @@ await test('Timed processing leaves PCM outside the selected range untouched',as
 await test('dB gain and bypassed rack have measured, reversible behavior',async()=>{const r=await ev(async()=>{const it=await itemFor114(),before=rms114(await AEdit.mix(it));it.audioProject.effects.push({...AudioProject.effect('gain',0,1),gainDb:-6});const gained=rms114(await AEdit.mix(it));it.audioProject.effectsBypassed114=true;const bypass=rms114(await AEdit.mix(it));return{before,gained,bypass}});near(r.gained/r.before,10**(-6/20),.001);near(r.bypass,r.before,1e-7)});
 await test('Bypassed rack does not add silent echo tails',async()=>{const r=await ev(async()=>{const it=await itemFor114();it.audioProject.tails=true;it.audioProject.effects.push(AudioProject.effect('echo',0,1));const enabled=(await AEdit.mix(it)).duration;it.audioProject.effectsBypassed114=true;return{enabled,bypassed:(await AEdit.mix(it)).duration}});assert.ok(r.enabled>1);near(r.bypassed,1,.0001)});
 await test('Preset replaces the prior preset, keeps manual effects, and undoes',async()=>{await fresh();await page.locator('[data-a="master"]').click();await page.locator('[data-fx="type"]').selectOption('echo');await page.locator('[data-fx="add"]').click();await page.locator('[data-applypreset114]').click();assert.equal(await ev(()=>it114.audioProject.effects.length),4);await page.locator('[data-preset114]').selectOption('warm');await page.locator('[data-applypreset114]').click();assert.equal(await ev(()=>it114.audioProject.effects.length),4);assert.equal(await ev(()=>it114.audioProject.effects[0].type),'echo');assert.equal(await ev(()=>it114.audioProject.effects.at(-1).voicePreset114),'warm');await ev(()=>__T.audio.undo());assert.equal(await ev(()=>it114.audioProject.effects.at(-1).voicePreset114),'narration')});
-await test('FX slider updates during playback and records one undo step',async()=>{await fresh();await page.locator('[data-addfx114="eq"]').click();await page.locator('[data-a="play"]').click();await page.waitForTimeout(100);await page.locator('[data-fxnumber="midDb"]').fill('5');await page.locator('[data-fxnumber="midDb"]').press('Tab');assert.equal(await ev(()=>it114.audioProject.effects[0].midDb),5);assert.equal(await ev(()=>__T.audio.playing),true);await ev(()=>{__T.audio.pause();__T.audio.undo()});assert.equal(await ev(()=>it114.audioProject.effects[0].midDb),0);assert.equal(await page.locator('svg[aria-label="Frequency response"]').count(),1)});
-await test('Invalid FX input cannot corrupt the project',async()=>{await page.locator('[data-fxnumber="midDb"]').fill('99');await page.locator('[data-fxnumber="midDb"]').press('Tab');assert.equal(await ev(()=>it114.audioProject.effects[0].midDb),0);assert.equal(await page.locator('[data-fxnumber="midDb"]').inputValue(),'0')});
+await test('FX slider updates during playback and records one undo step',async()=>{
+ // Under concurrent load Playwright can take longer than a 3 s clip to fill and commit the control.
+ await fresh(false,12);
+ await page.locator('[data-addfx114="eq"]').click();
+ await page.locator('[data-a="play"]').click();
+ let edited;
+ try{
+  await page.waitForFunction(()=>__T.audio.playing&&__T.audio.time>0);
+  await page.locator('[data-fxnumber="midDb"]').fill('5');
+  await page.locator('[data-fxnumber="midDb"]').press('Tab');
+  edited=await ev(()=>({midDb:it114.audioProject.effects[0].midDb,playing:__T.audio.playing,time:__T.audio.time}));
+  assert.equal(edited.midDb,5);
+  assert.equal(edited.playing,true);
+ }finally{await ev(()=>__T.audio.pause())}
+ await ev(()=>__T.audio.undo());
+ assert.equal(await ev(()=>it114.audioProject.effects[0].midDb),0);
+ assert.equal(await page.locator('svg[aria-label="Frequency response"]').count(),1);
+ return edited;
+});
+await test('Invalid FX input cannot corrupt the project',async()=>{
+ await fresh();
+ await page.locator('[data-addfx114="eq"]').click();
+ assert.equal(await ev(()=>it114.audioProject.effects[0].midDb),0);
+ await page.locator('[data-fxnumber="midDb"]').fill('99');
+ await page.locator('[data-fxnumber="midDb"]').press('Tab');
+ assert.equal(await ev(()=>it114.audioProject.effects[0].midDb),0);
+ assert.equal(await page.locator('[data-fxnumber="midDb"]').inputValue(),'0');
+});
 await test('Expanded effect window edits, synchronizes, closes and undoes',async()=>{await fresh();await page.locator('[data-addfx114="compressor"]').click();await page.locator('[data-i="expandfx114"]').click();await page.locator('.fx-dialog114 [data-fxnumber="thresholdDb"]').fill('-25');await page.locator('.fx-dialog114 [data-fxnumber="thresholdDb"]').press('Tab');assert.equal(await ev(()=>it114.audioProject.effects[0].thresholdDb),-25);assert.equal(await page.locator('.inspector-scroll114 [data-fxnumber="thresholdDb"]').inputValue(),'-25');await page.screenshot({path:path.join(out,'audio-studio-expanded.png')});await page.keyboard.press('Escape');assert.equal(await page.locator('.fx-dialog114').count(),0);await ev(()=>__T.audio.undo());assert.equal(await ev(()=>it114.audioProject.effects[0].thresholdDb),-18)});
 await test('Peak normalize reaches target, saves editable gain and undoes',async()=>{await fresh();await page.locator('[data-r="peakTarget"]').selectOption('-3');await page.locator('[data-a="normalize"]').click();await page.waitForFunction(()=>it114.audioProject.effects.some(f=>f.type==='gain'));const r=await ev(async()=>({peak:await AudioFX.peak(await AEdit.mix(it114)),fx:it114.audioProject.effects.at(-1)}));near(20*Math.log10(r.peak),-3,.005);assert.equal(r.fx.type,'gain');await ev(()=>__T.audio.undo());near(await ev(async()=>AudioFX.peak(await AEdit.mix(it114))),.2,.0001);return r});
 await test('Normalization refuses a bypassed master rack',async()=>{await page.locator('[data-i="bypassrack"]').click();await page.locator('[data-a="normalize"]').click();assert.match(await page.locator('[data-r="error"]').textContent(),/Enable the master/);assert.equal(await ev(()=>it114.audioProject.effects.length),0)});
